@@ -448,6 +448,13 @@ auto run() -> int {
         REQUIRE(!refused.has_value());
         REQUIRE(refused.error() == glove::container::service_ports_unsupported_on_linux);
     }
+    {
+        auto sock_profile = first_profile;
+        sock_profile.unix_socket_endpoints = {"/run/test.sock"};
+        const auto refused = make_binding(sock_profile, argv, first_mounts);
+        REQUIRE(!refused.has_value());
+        REQUIRE(refused.error() == glove::container::unix_sockets_unsupported_on_linux);
+    }
     online_profile.proxy->url = "http://glove:ephemeral-b@127.0.0.1:43117";
     auto changed_egress_capability = make_binding(online_profile, argv, first_mounts);
     REQUIRE(changed_egress_capability.has_value());

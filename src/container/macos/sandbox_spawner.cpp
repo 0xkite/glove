@@ -581,6 +581,11 @@ auto generate_sbpl(const profile& prof, std::string_view agent_program, std::str
         p += sbpl_escape(*prof.unix_socket_endpoint);
         p += "\"))\n";
     }
+    for (const auto& endpoint : prof.unix_socket_endpoints) {
+        p += "(allow network-outbound (literal \"";
+        p += sbpl_escape(endpoint);
+        p += "\"))\n";
+    }
     p += "(deny file-write*" + tagged + ")\n";
     for (const auto& rule : prof.filesystem) {
         if (rule.writable) {

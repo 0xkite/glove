@@ -50,6 +50,7 @@ auto canonical_path(std::string_view raw, std::string_view label)
 
 constexpr std::size_t max_link_spellings = 64U;
 constexpr std::size_t max_service_ports = 16U;
+constexpr std::size_t max_unix_socket_endpoints = 16U;
 constexpr std::size_t max_link_spelling_bytes = 4096U;
 
 auto add_link_spelling(std::vector<std::string>& links, std::string link)
@@ -197,6 +198,20 @@ auto constraint_bounds(const profile& p) -> std::expected<void, std::string> {
         return std::unexpected(
             std::string{"launch constraints exceed file or reserved count bound"}
         );
+    }
+    if (p.unix_socket_endpoints.size() > max_unix_socket_endpoints) {
+        return std::unexpected(
+            std::string{"at most "} + std::to_string(max_unix_socket_endpoints) +
+            " Unix socket endpoints"
+        );
+    }
+    for (const auto& endpoint : p.unix_socket_endpoints) {
+        if (endpoint.empty() || endpoint.size() > 4096U ||
+            endpoint.find('\0') != std::string::npos) {
+            return std::unexpected(
+                std::string{"Unix socket endpoint must be a bounded non-empty path without NUL"}
+            );
+        }
     }
     std::size_t file_bytes = 0;
     for (const auto& file : p.immutable_files) {
@@ -403,6 +418,22 @@ auto validate(const profile& p) -> std::expected<profile, std::string> {
             return std::unexpected(endpoint.error());
         }
         copy.unix_socket_endpoint = std::move(*endpoint);
+    }
+    for (auto& endpoint : copy.unix_socket_endpoints) {
+        auto resolved = canonical_cached(endpoint, "Unix socket endpoint");
+        if (!resolved) {
+            return std::unexpected(resolved.error());
+        }
+        endpoint = std::move(*resolved);
+    }
+    std::ranges::sort(copy.unix_socket_endpoints);
+    const auto dup_sockets = std::ranges::unique(copy.unix_socket_endpoints);
+    copy.unix_socket_endpoints.erase(dup_sockets.begin(), dup_sockets.end());
+    if (copy.unix_socket_endpoints.size() > max_unix_socket_endpoints) {
+        return std::unexpected(
+            std::string{"at most "} + std::to_string(max_unix_socket_endpoints) +
+            " Unix socket endpoints"
+        );
     }
     if (auto services = resolve_system_services(copy, checked_non_links); !services) {
         return std::unexpected(services.error());

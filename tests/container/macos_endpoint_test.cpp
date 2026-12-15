@@ -281,6 +281,11 @@ auto test_endpoint(const std::string& probe) -> int {
         brokered.unix_socket_endpoint = path_text;
         REQUIRE(launch_probe(brokered, probe, {"unix-stream", path_text, "allow"}));
 
+        glove::container::profile multi_brokered;
+        multi_brokered.filesystem.push_back({.path = socket_dir.string(), .writable = false});
+        multi_brokered.unix_socket_endpoints = {path_text};
+        REQUIRE(launch_probe(multi_brokered, probe, {"unix-stream", path_text, "allow"}));
+
         glove::container::profile without_endpoint;
         without_endpoint.filesystem.push_back({.path = socket_dir.string(), .writable = false});
         REQUIRE(launch_probe(without_endpoint, probe, {"unix-stream", path_text, "deny"}));

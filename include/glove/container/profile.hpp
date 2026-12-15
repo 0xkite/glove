@@ -31,6 +31,11 @@ struct reserved_entry {
 inline constexpr std::string_view service_ports_unsupported_on_linux =
     "service ports are not supported on Linux yet";
 
+// Linux has no generic Unix-socket allow-list in managed/clone launches yet,
+// so its spawners refuse a non-empty `profile::unix_socket_endpoints` before launch.
+inline constexpr std::string_view unix_sockets_unsupported_on_linux =
+    "unix socket endpoints are not supported on Linux yet";
+
 struct proxy_settings {
     std::uint16_t port = 0;
     // Credential-bearing loopback URL injected into the standard proxy
@@ -257,6 +262,10 @@ struct profile {
     // allow. validate() stores the canonical form because profile rule strings
     // are matched against the resolved path and are never normalized.
     std::optional<std::string> unix_socket_endpoint;
+
+    // Additional Unix-domain sockets the guest may connect() to (macOS SBPL
+    // grants each exact canonical socket path; Linux refuses a non-empty list).
+    std::vector<std::string> unix_socket_endpoints;
 
     // Opt-in host system services, by name from the vetted catalog in
     // system_services.hpp. Empty by default: a launch exposes none. validate()

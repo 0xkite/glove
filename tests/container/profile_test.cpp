@@ -539,6 +539,32 @@ auto run() -> int {
         REQUIRE(!glove::container::validate(both).has_value());
     }
 
+    // Multiple Unix-domain socket endpoints: sorted, deduplicated, bounded at 16.
+    {
+        glove::container::profile p;
+        p.unix_socket_endpoints = {"/usr/bin/b.sock", "/usr/bin/a.sock", "/usr/bin/a.sock"};
+        auto out = glove::container::validate(p);
+        REQUIRE(out.has_value());
+        REQUIRE(
+            (out->unix_socket_endpoints ==
+             std::vector<std::string>{"/usr/bin/a.sock", "/usr/bin/b.sock"})
+        );
+
+        glove::container::profile rel;
+        rel.unix_socket_endpoints = {"relative.sock"};
+        REQUIRE(!glove::container::validate(rel).has_value());
+
+        glove::container::profile too_many;
+        for (int idx = 0; idx < 17; ++idx) {
+            too_many.unix_socket_endpoints.push_back("/usr/bin/sock-" + std::to_string(idx));
+        }
+        REQUIRE(!glove::container::validate(too_many).has_value());
+
+        glove::container::profile empty_sock;
+        empty_sock.unix_socket_endpoints = {""};
+        REQUIRE(!glove::container::validate(empty_sock).has_value());
+    }
+
     return 0;
 }
 
