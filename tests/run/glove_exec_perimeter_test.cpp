@@ -198,6 +198,66 @@ auto run() -> int {
         REQUIRE(contents.find("base=http://127.0.0.1:") != std::string::npos);
     }
 
+    // --unix-socket must reject HERDR_SOCKET_PATH even via symlink spelling (/tmp vs /private/tmp)
+    // and reject sockets inside ~/.ssh.
+    {
+        const auto herdr_real = std::filesystem::canonical(base, ec) / "herdr-control.sock";
+        const auto herdr_link =
+            std::filesystem::path{"/tmp"} / (base.filename().string() + "-herdr-control.sock");
+        std::filesystem::remove(herdr_link, ec);
+        std::filesystem::create_symlink(herdr_real, herdr_link, ec);
+        if (!ec) {
+            ::setenv("HERDR_SOCKET_PATH", herdr_real.c_str(), 1);
+            REQUIRE(
+                run_glove(
+                    {GLOVE_BIN, "exec", "--unix-socket", herdr_link.string(), "--", "/usr/bin/true"}
+                ) != 0
+            );
+            ::unsetenv("HERDR_SOCKET_PATH");
+            std::filesystem::remove(herdr_link, ec);
+        }
+
+        if (const char* home = std::getenv("HOME"); home != nullptr && *home != '\0') {
+            const auto ssh_sock = std::filesystem::path{home} / ".ssh" / "test-agent.sock";
+            REQUIRE(
+                run_glove(
+                    {GLOVE_BIN, "exec", "--unix-socket", ssh_sock.string(), "--", "/usr/bin/true"}
+                ) != 0
+            );
+        }
+    }
+
+    // --path-dir combined with --env PATH must not fail with duplicate PATH.
+    {
+        const auto extra_bin = base / "extra-bin";
+        std::filesystem::create_directories(extra_bin, ec);
+        const auto path_out = base / "path-observed.txt";
+        REQUIRE(
+            run_glove(
+                {GLOVE_BIN,
+                 "exec",
+                 "--path-dir",
+                 extra_bin.string(),
+                 "--env",
+                 "PATH",
+                 "--workspace",
+                 base.string(),
+                 "--",
+                 "/bin/sh",
+                 "-c",
+                 "printf '%s' \"$PATH\" > \"$1\"",
+                 "glove-test",
+                 path_out.string()}
+            ) == 0
+        );
+        std::ifstream pin{path_out};
+        REQUIRE(pin.good());
+        const std::string pval{
+            std::istreambuf_iterator<char>{pin}, std::istreambuf_iterator<char>{}
+        };
+        REQUIRE(pval.find(extra_bin.string()) == 0);
+    }
+
     std::filesystem::remove(marker, ec);
     std::filesystem::remove_all(base, ec);
     return 0;

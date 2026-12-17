@@ -219,6 +219,9 @@ void print_exec_usage() {
         "  --bridge-port <port>    bridge a host 127.0.0.1 TCP port into the sandbox\n"
         "  --service-port <port>   allow a plain host 127.0.0.1 TCP service (repeatable;\n"
         "                          works with --share-credential; no credential)\n"
+        "  --unix-socket <path>    allow connect() to a host Unix-domain socket (repeatable;\n"
+        "                          macOS only)\n"
+        "  --path-dir <dir>        prepend a directory to sandbox PATH (repeatable)\n"
         "  --system-service <name> opt in to a host system service from the catalog\n"
         "                          (%s; repeatable; default none)\n"
         "  --audit-log <path>      append launch, exit, and egress events as JSONL\n"
@@ -284,6 +287,9 @@ void print_shell_usage() {
         "  --bridge-port <port>    bridge a host 127.0.0.1 TCP port into the sandbox\n"
         "  --service-port <port>   allow a plain host 127.0.0.1 TCP service (repeatable;\n"
         "                          works with --share-credential; no credential)\n"
+        "  --unix-socket <path>    allow connect() to a host Unix-domain socket (repeatable;\n"
+        "                          macOS only)\n"
+        "  --path-dir <dir>        prepend a directory to sandbox PATH (repeatable)\n"
         "  --system-service <name> opt in to a host system service from the catalog\n"
         "                          (%s; repeatable; default none)\n"
         "  --audit-log <path>      append launch, exit, and egress events as JSONL\n"
@@ -344,6 +350,9 @@ void print_loop_usage() {
         "  --bridge-port <port>    bridge a host 127.0.0.1 TCP port into the sandbox\n"
         "  --service-port <port>   allow a plain host 127.0.0.1 TCP service (repeatable;\n"
         "                          works with --share-credential; no credential)\n"
+        "  --unix-socket <path>    allow connect() to a host Unix-domain socket (repeatable;\n"
+        "                          macOS only)\n"
+        "  --path-dir <dir>        prepend a directory to sandbox PATH (repeatable)\n"
         "  --system-service <name> opt in to a host system service from the catalog\n"
         "                          (%s; repeatable; default none)\n"
         "  --audit-log <path>      append launch, exit, and egress events as JSONL\n"
@@ -717,6 +726,54 @@ auto parse_sandbox_flag(
             return 2;
         }
         opts.service_ports.push_back(static_cast<std::uint16_t>(port_val));
+        i += 2;
+        return 0;
+    }
+    if (a == "--unix-socket") {
+        if (i + 1 >= args.size()) {
+            std::fprintf(
+                stderr,
+                "glove %.*s: --unix-socket needs an argument\n",
+                static_cast<int>(cmd_name.size()),
+                cmd_name.data()
+            );
+            return 2;
+        }
+        const std::string_view sock{args[i + 1]};
+        if (sock.empty()) {
+            std::fprintf(
+                stderr,
+                "glove %.*s: --unix-socket path cannot be empty\n",
+                static_cast<int>(cmd_name.size()),
+                cmd_name.data()
+            );
+            return 2;
+        }
+        opts.unix_socket_endpoints.emplace_back(sock);
+        i += 2;
+        return 0;
+    }
+    if (a == "--path-dir") {
+        if (i + 1 >= args.size()) {
+            std::fprintf(
+                stderr,
+                "glove %.*s: --path-dir needs an argument\n",
+                static_cast<int>(cmd_name.size()),
+                cmd_name.data()
+            );
+            return 2;
+        }
+        const std::string_view dir{args[i + 1]};
+        if (dir.empty()) {
+            std::fprintf(
+                stderr,
+                "glove %.*s: --path-dir cannot be empty\n",
+                static_cast<int>(cmd_name.size()),
+                cmd_name.data()
+            );
+            return 2;
+        }
+        opts.extra_path_dirs.emplace_back(dir);
         i += 2;
         return 0;
     }
@@ -1892,6 +1949,8 @@ auto shell_subcommand(std::span<char* const> args) -> int {
         loaded.service_ports.insert(
             loaded.service_ports.end(), opts.service_ports.begin(), opts.service_ports.end()
         );
+        merge_paths(loaded.unix_socket_endpoints, opts.unix_socket_endpoints);
+        merge_paths(loaded.extra_path_dirs, opts.extra_path_dirs);
         opts = std::move(loaded);
     }
 

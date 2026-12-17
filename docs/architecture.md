@@ -621,6 +621,22 @@ takes the endpoint. Combined with `--share-credential` or egress it is
 refused (`--bridge-port cannot be used with ...; use --service-port for plain
 loopback services`) instead of being ignored.
 
+### Unix socket endpoints and `PATH` directories
+
+`--unix-socket <path>` (repeatable; macOS only) grants `connect()`
+(`network-outbound`) to exact canonical Unix-domain socket paths in SBPL (for
+example local daemons such as `saged` or `yamsd`). Endpoints are canonicalized,
+deduplicated, and bounded at 16, and the runner refuses paths matching
+`HERDR_SOCKET_PATH` (including symlinks), Glove's configuration/state/runtime
+trees, and `~/.ssh`, `~/.gnupg`, or `~/.aws`. Linux spawners and
+`exec_contained` refuse non-empty `unix_socket_endpoints`
+(`unix socket endpoints are not supported on Linux yet`).
+
+`--path-dir <dir>` (repeatable) prepends directories to the sandbox `PATH`
+before `/usr/bin:/bin:/usr/sbin:/sbin`, and `--env PATH` updates that single
+`PATH=` entry rather than emitting a duplicate entry. Both `--unix-socket` and
+`--path-dir` merge onto saved environments loaded via `glove shell`.
+
 - Glove reads profiles on the host before any sandbox exists. The profile
   directory must be owner-only (`0700`) with no group- or other-writable
   ancestor; a profile must be a regular, single-link, owner-owned `0600`

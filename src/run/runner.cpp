@@ -155,14 +155,16 @@ auto reserved_environment_name(std::string_view name) -> bool {
 
 auto append_selected_environment(glove::container::profile& profile, const options& opts)
     -> std::expected<void, std::string> {
-    std::string path_entry = "PATH=";
+    std::string extra_prefix;
     for (const auto& dir : opts.extra_path_dirs) {
         if (!dir.empty()) {
-            path_entry += dir + ":";
+            extra_prefix += dir + ":";
         }
     }
-    path_entry += "/usr/bin:/bin:/usr/sbin:/sbin";
-    profile.environment = {std::move(path_entry), "TERM=xterm-256color"};
+    profile.environment = {
+        "PATH=" + extra_prefix + "/usr/bin:/bin:/usr/sbin:/sbin", "TERM=xterm-256color"
+    };
+    bool explicit_path = false;
     for (const auto& name : opts.environment_names) {
         if (name.empty() || name.find('=') != std::string::npos) {
             return std::unexpected(std::string{"--env requires a variable name, not NAME=VALUE"});
@@ -176,6 +178,14 @@ auto append_selected_environment(glove::container::profile& profile, const optio
         if (value == nullptr) {
             return std::unexpected(std::string{"selected environment variable is unset: "} + name);
         }
+        if (name == "PATH") {
+            if (explicit_path) {
+                return std::unexpected(std::string{"duplicate environment entry: 'PATH'"});
+            }
+            explicit_path = true;
+            profile.environment[0] = "PATH=" + extra_prefix + value;
+            continue;
+        }
         profile.environment.push_back(name + "=" + value);
     }
     for (const auto& [name, value] : opts.environment_values) {
@@ -185,6 +195,14 @@ auto append_selected_environment(glove::container::profile& profile, const optio
         }
         if (reserved_environment_name(name)) {
             return std::unexpected("a profile cannot set glove-managed variable " + name);
+        }
+        if (name == "PATH") {
+            if (explicit_path) {
+                return std::unexpected(std::string{"duplicate environment entry: 'PATH'"});
+            }
+            explicit_path = true;
+            profile.environment[0] = "PATH=" + extra_prefix + value;
+            continue;
         }
         profile.environment.push_back(name + "=" + value);
     }
@@ -197,6 +215,13 @@ auto build_profile(const options& opts, const std::filesystem::path& runtime_roo
     profile.allow_loopback_listen = opts.allow_loopback_listen;
     profile.system_services = opts.system_services;
     profile.service_ports = opts.service_ports;
+    for (const auto& endpoint : opts.unix_socket_endpoints) {
+        auto resolved = resolve_absolute(endpoint);
+        if (!resolved) {
+            return std::unexpected(resolved.error());
+        }
+        profile.unix_socket_endpoints.push_back(std::move(*resolved));
+    }
     if (auto environment = append_selected_environment(profile, opts); !environment) {
         return std::unexpected(environment.error());
     }
@@ -272,6 +297,74 @@ auto path_within(const std::filesystem::path& candidate, const std::filesystem::
     const auto nr = root.lexically_normal();
     const auto [mr, mc] = std::ranges::mismatch(nr, nc);
     return mr == nr.end();
+}
+
+auto canonicalize_for_compare(const std::filesystem::path& path)
+    -> std::optional<std::filesystem::path> {
+    std::error_code ec;
+    auto current = path.lexically_normal();
+    for (int hop = 0; hop < 8; ++hop) {
+        if (!std::filesystem::is_symlink(current, ec) || ec) {
+            break;
+        }
+        auto target = std::filesystem::read_symlink(current, ec);
+        if (ec) {
+            break;
+        }
+        current =
+            (target.is_relative() ? current.parent_path() / target : target).lexically_normal();
+    }
+    auto resolved = std::filesystem::weakly_canonical(current, ec);
+    if (ec || resolved.empty()) {
+        return std::nullopt;
+    }
+    return resolved;
+}
+
+auto check_unix_socket_endpoints(
+    const std::vector<std::string>& endpoints, const std::filesystem::path& runtime_root
+) -> std::expected<void, std::string> {
+    if (endpoints.empty()) {
+        return {};
+    }
+    std::optional<std::filesystem::path> herdr_canon;
+    if (const char* herdr_sock = std::getenv("HERDR_SOCKET_PATH");
+        herdr_sock != nullptr && *herdr_sock != '\0') {
+        herdr_canon = canonicalize_for_compare(std::filesystem::path{herdr_sock});
+    }
+    std::vector<std::pair<std::string, std::filesystem::path>> forbidden_roots;
+    if (auto rt_canon = canonicalize_for_compare(runtime_root)) {
+        forbidden_roots.emplace_back("sandbox runtime directory", std::move(*rt_canon));
+    }
+    const auto home = invoking_user_home();
+    if (!home.empty()) {
+        for (const char* sensitive : {".ssh", ".gnupg", ".aws"}) {
+            if (auto sens_canon = canonicalize_for_compare(home / sensitive)) {
+                forbidden_roots.emplace_back(
+                    std::string{"sensitive directory "} + sensitive, std::move(*sens_canon)
+                );
+            }
+        }
+    }
+    for (const auto& raw : endpoints) {
+        const auto ep = canonicalize_for_compare(std::filesystem::path{raw});
+        if (!ep) {
+            return std::unexpected(std::string{"cannot canonicalize Unix socket endpoint: "} + raw);
+        }
+        if (herdr_canon && *ep == *herdr_canon) {
+            return std::unexpected(
+                std::string{"Unix socket endpoint cannot expose HERDR_SOCKET_PATH"}
+            );
+        }
+        for (const auto& [label, root] : forbidden_roots) {
+            if (path_within(*ep, root)) {
+                return std::unexpected(
+                    std::string{"Unix socket endpoint cannot target "} + label + ": '" + raw + "'"
+                );
+            }
+        }
+    }
+    return {};
 }
 
 // Read a host Pi configuration file under the staging rules: owned by the
@@ -767,6 +860,15 @@ auto prepare_profile(const options& opts, const std::filesystem::path& runtime_r
         );
         !refused) {
         return std::unexpected(refused.error());
+    }
+    if (auto refused =
+            refuse_glove_root_exposure(validated->unix_socket_endpoints, protected_glove_roots());
+        !refused) {
+        return std::unexpected(refused.error());
+    }
+    if (auto sock_ok = check_unix_socket_endpoints(validated->unix_socket_endpoints, runtime_root);
+        !sock_ok) {
+        return std::unexpected(sock_ok.error());
     }
     if (auto prepared = provision(*validated); !prepared) {
         return std::unexpected(prepared.error());

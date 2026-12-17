@@ -104,6 +104,8 @@ struct options {
     std::optional<std::uint16_t> bridge_port;
     // Plain host-loopback TCP service ports (declaration only in the red commit).
     std::vector<std::uint16_t> service_ports;
+    // Additional Unix-domain sockets the guest may connect() to on macOS.
+    std::vector<std::string> unix_socket_endpoints;
     // Materialize guest agent configuration (e.g. ~/.pi/agent/models.json and
     // settings.json) into the private sandbox HOME directory.
     bool seed_guest_agent_home = false;
