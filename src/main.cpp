@@ -253,6 +253,14 @@ void print_exec_usage() {
         "                          endpoint into the sandbox, and injects the real key\n"
         "                          on the host side; the sandbox sees only an ephemeral\n"
         "                          session nonce.\n"
+        "  --share-credential <provider>\n"
+        "                          with --agent opencode: mediate the host OpenCode\n"
+        "                          provider API key from OpenCode's own catalog, config\n"
+        "                          and credential export; the sandbox gets a session\n"
+        "                          nonce, never the key\n"
+        "  --share-credential-origin <host>\n"
+        "                          confirm the host when host OpenCode config overrides\n"
+        "                          the catalog provider origin\n"
         "  -h, --help              show this help and exit\n",
         glove::container::system_service_names().c_str()
     );
@@ -445,10 +453,11 @@ auto parse_sandbox_flag(
         return 0;
     }
     if (a == "--share-credential" || a == "--share-credential-origin") {
-        if (cmd_name != "shell") {
+        if (cmd_name != "shell" && cmd_name != "exec") {
             std::fprintf(
                 stderr,
-                "glove %.*s: %.*s is supported only by glove shell --agent pi\n",
+                "glove %.*s: %.*s is supported only by glove shell --agent pi or glove exec "
+                "--agent opencode\n",
                 static_cast<int>(cmd_name.size()),
                 cmd_name.data(),
                 static_cast<int>(a.size()),
@@ -928,6 +937,41 @@ auto exec_subcommand(std::span<char* const> args) -> int {
     }
     if (!apply_profile_flag(profile_name, opts, "exec")) {
         return 1;
+    }
+    if (opts.share_credential_origin && !opts.share_credential) {
+        std::fprintf(stderr, "glove exec: --share-credential-origin requires --share-credential\n");
+        return 2;
+    }
+    if (opts.share_credential) {
+        if (opts.agent_preset != "opencode") {
+            std::fprintf(stderr, "glove exec: --share-credential requires --agent opencode\n");
+            return 2;
+        }
+        if (!opts.egress.empty()) {
+            std::fprintf(
+                stderr,
+                "glove exec: --share-credential cannot be combined with --egress-allow: the "
+                "provider is reached only through the credentialed endpoint\n"
+            );
+            return 2;
+        }
+        for (const auto& name : opts.environment_names) {
+            if (name.find("API_KEY") != std::string::npos || name.ends_with("_TOKEN") ||
+                name.ends_with("_SECRET")) {
+                std::fprintf(
+                    stderr,
+                    "glove exec: --share-credential cannot be combined with --env of a key, "
+                    "token, or secret variable\n"
+                );
+                return 2;
+            }
+        }
+        opts.agent_preset = "opencode-shared";
+    } else if (opts.agent_preset == "opencode") {
+        std::fprintf(
+            stderr, "glove exec: --agent opencode requires --share-credential <provider>\n"
+        );
+        return 2;
     }
 
     auto code = glove::run::exec(opts);

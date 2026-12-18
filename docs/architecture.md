@@ -645,6 +645,19 @@ close this: `network-inbound` is checked at `listen()`, before any peer exists.
 The guest's server must bind `127.0.0.1` and require authentication (for
 OpenCode, `OPENCODE_PASSWORD`).
 
+### Credential adapters
+
+`glove shell --agent pi --share-credential <provider>` and `glove exec --agent
+opencode --share-credential <provider>` resolve one provider from the client's
+own host data (Pi catalog/models.json/auth.json; OpenCode's provider catalog,
+host config and `opencode auth export`) and start one client-placed
+credentialed endpoint. The guest receives only a loopback base URL and an
+ephemeral session nonce. OpenCode routes are limited to reviewed wire-adapter
+packages, the host `opencode.json` may not override a provider origin without
+`--share-credential-origin`, and writable mounts overlapping the host config,
+credential store or client binary are refused. See
+[credential-adapters.md](credential-adapters.md).
+
 ### Unix socket endpoints and `PATH` directories
 
 `--unix-socket <path>` (repeatable; macOS only) grants `connect()`
