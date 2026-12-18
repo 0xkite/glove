@@ -1195,6 +1195,15 @@ if(APPLE)
     add_test(NAME container_macos_listen_ports COMMAND container_macos_listen_ports_test)
     set_tests_properties(container_macos_listen_ports PROPERTIES TIMEOUT 60)
 
+    # Granted Unix sockets: connect() and stat() of the socket node only.
+    add_executable(container_macos_unix_socket_stat_test container/macos_unix_socket_stat_test.cpp)
+    target_link_libraries(container_macos_unix_socket_stat_test PRIVATE glove_container)
+    target_include_directories(container_macos_unix_socket_stat_test PRIVATE
+        $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/src/container>
+    )
+    add_test(NAME container_macos_unix_socket_stat COMMAND container_macos_unix_socket_stat_test)
+    set_tests_properties(container_macos_unix_socket_stat PROPERTIES TIMEOUT 60)
+
     # Policy-owned Codex discovery is tested against the locally installed
     # harness when present. This is SBPL-only and intentionally not a claim of
     # production resource enforcement on macOS.

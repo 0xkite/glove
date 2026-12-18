@@ -649,7 +649,10 @@ OpenCode, `OPENCODE_PASSWORD`).
 
 `--unix-socket <path>` (repeatable; macOS only) grants `connect()`
 (`network-outbound`) to exact canonical Unix-domain socket paths in SBPL (for
-example local daemons such as `saged` or `yamsd`). Endpoints are canonicalized,
+example local daemons such as `saged` or `yamsd`), plus `file-read-metadata`
+on that socket node alone, because clients such as the `sage` CLI `stat()` the
+socket to decide whether the daemon is up and otherwise fall back to offline
+mode. Endpoints are canonicalized,
 deduplicated, and bounded at 16, and the runner refuses paths matching
 `HERDR_SOCKET_PATH` (including symlinks), Glove's configuration/state/runtime
 trees, and `~/.ssh`, `~/.gnupg`, or `~/.aws`. Linux spawners and

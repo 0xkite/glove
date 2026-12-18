@@ -600,6 +600,13 @@ auto generate_sbpl(const profile& prof, std::string_view agent_program, std::str
         p += "(allow network-outbound (literal \"";
         p += sbpl_escape(endpoint);
         p += "\"))\n";
+        // Clients commonly stat() a daemon socket before connect() to decide
+        // whether the daemon is up (the sage CLI falls back to offline files
+        // when it cannot). Metadata of the granted socket node only: no data
+        // read, and nothing else in its directory.
+        p += "(allow file-read-metadata (literal \"";
+        p += sbpl_escape(endpoint);
+        p += "\"))\n";
     }
     p += "(deny file-write*" + tagged + ")\n";
     for (const auto& rule : prof.filesystem) {
