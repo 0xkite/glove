@@ -18,6 +18,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
@@ -334,7 +335,13 @@ auto run_capture(
     if (too_large) {
         return std::unexpected("output exceeded limit");
     }
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    if (WIFSIGNALED(status)) {
+        return std::unexpected("terminated by signal " + std::to_string(WTERMSIG(status)));
+    }
+    if (!WIFEXITED(status)) {
+        return std::unexpected(std::string{"did not exit normally"});
+    }
+    if (WEXITSTATUS(status) != 0) {
         return std::unexpected("failed with exit status " + std::to_string(WEXITSTATUS(status)));
     }
     return output;
@@ -350,7 +357,7 @@ auto base64_decode(std::string_view text) -> std::expected<std::string, std::str
     }
     std::string out;
     out.reserve((text.size() / 4U) * 3U);
-    int value = 0;
+    std::uint32_t value = 0;
     int bits = -8;
     for (const char character : text) {
         if (character == '=') {
@@ -363,7 +370,7 @@ auto base64_decode(std::string_view text) -> std::expected<std::string, std::str
         if (digit < 0) {
             return std::unexpected(std::string{"catalog is not base64"});
         }
-        value = (value << 6) + digit;
+        value = (value << 6) + static_cast<std::uint32_t>(digit);
         bits += 6;
         if (bits >= 0) {
             out.push_back(static_cast<char>((value >> bits) & 0xFF));
@@ -376,7 +383,11 @@ auto base64_decode(std::string_view text) -> std::expected<std::string, std::str
 auto gunzip_text(std::string_view compressed, const fs::path& gunzip)
     -> std::expected<std::string, std::string> {
     static std::uint64_t counter = 0;
-    const auto temp_dir = fs::temp_directory_path();
+    std::error_code temp_ec;
+    const auto temp_dir = fs::temp_directory_path(temp_ec);
+    if (temp_ec) {
+        return std::unexpected("cannot locate a temp directory: " + temp_ec.message());
+    }
     const auto temp_path = temp_dir / ("glove-opencode-catalog-" + std::to_string(::getpid()) +
                                        "-" + std::to_string(++counter) + ".gz");
     const int fd =
@@ -408,10 +419,26 @@ auto gunzip_text(std::string_view compressed, const fs::path& gunzip)
     return result;
 }
 
-auto find_host_helper(std::string_view name) -> fs::path {
-    const char* home = std::getenv("HOME");
-    const fs::path home_dir = home != nullptr && *home != '\0' ? fs::path{home} : fs::path{};
-    return resolve_from_path(name, home_binary_candidates(home_dir, name));
+// Resolve a fixed, root-owned system helper by name. Host-writable HOME and
+// PATH directories must never supply sqlite3/gunzip: a sandbox that can write
+// one of them could otherwise plant a helper that runs on the host at the next
+// launch.
+auto find_system_helper(std::string_view name) -> fs::path {
+    for (const auto& directory : {fs::path{"/usr/bin"}, fs::path{"/bin"}}) {
+        const auto candidate = directory / fs::path{name};
+        std::error_code ec;
+        if (!fs::is_regular_file(candidate, ec) || ec) {
+            continue;
+        }
+        struct stat metadata{};
+        if (::stat(candidate.c_str(), &metadata) != 0 || metadata.st_uid != 0 ||
+            (metadata.st_mode & (S_IWGRP | S_IWOTH)) != 0 ||
+            ::access(candidate.c_str(), X_OK) != 0) {
+            continue;
+        }
+        return candidate;
+    }
+    return {};
 }
 
 } // namespace
@@ -501,8 +528,8 @@ auto read_opencode_host_catalog(const opencode_host_paths& paths) -> std::string
         metadata.st_uid != ::geteuid()) {
         return {};
     }
-    const auto sqlite = find_host_helper("sqlite3");
-    const auto gunzip = find_host_helper("gunzip");
+    const auto sqlite = find_system_helper("sqlite3");
+    const auto gunzip = find_system_helper("gunzip");
     if (sqlite.empty() || gunzip.empty()) {
         return {};
     }

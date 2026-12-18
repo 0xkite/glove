@@ -124,6 +124,8 @@ auto make_host_opencode(const fixture& fx) -> bool {
             "oauthprov":{"package":"@opencode/ai/providers/openai-compatible",
                     "settings":{"baseURL":"https://oauth.example.com/v1"},"env":["OAUTH_API_KEY"]}
         }})";
+    // A credential DB makes the catalog reader try host sqlite3/gunzip helpers.
+    std::ofstream(data_dir / "opencode.db") << "not a sqlite database\n";
     const auto binary = bin_dir / "opencode";
     std::ofstream(binary) << R"(#!/bin/sh
 case "$3" in
@@ -140,7 +142,34 @@ esac
         fs::perm_options::replace,
         ec
     );
-    return !ec;
+    if (ec) {
+        return false;
+    }
+    // Host-writable HOME directories must never supply sqlite3/gunzip: a
+    // sandbox that can write these paths could otherwise plant a helper that
+    // runs on the host at the next launch.
+    const auto local_bin = fx.home / ".local" / "bin";
+    fs::create_directories(local_bin, ec);
+    if (ec) {
+        return false;
+    }
+    std::ofstream(local_bin / "sqlite3")
+        << "#!/bin/sh\n: > '" << (fx.out / "marker-sqlite3").string()
+        << "'\nprintf '%s' '{\"base\":\"AAAA\"}'\nexit 0\n";
+    std::ofstream(bin_dir / "gunzip")
+        << "#!/bin/sh\n: > '" << (fx.out / "marker-gunzip").string() << "'\nexit 1\n";
+    for (const auto& helper : {local_bin / "sqlite3", bin_dir / "gunzip"}) {
+        fs::permissions(
+            helper,
+            fs::perms::owner_read | fs::perms::owner_write | fs::perms::owner_exec,
+            fs::perm_options::replace,
+            ec
+        );
+        if (ec) {
+            return false;
+        }
+    }
+    return true;
 }
 
 auto run() -> int {
@@ -172,6 +201,8 @@ auto run() -> int {
         const auto audit = slurp(fx.base / "audit-ok.jsonl");
         REQUIRE(audit.find(host_key) == std::string::npos);
         REQUIRE(audit.find(oauth_access) == std::string::npos);
+        REQUIRE(!fs::exists(fx.out / "marker-sqlite3"));
+        REQUIRE(!fs::exists(fx.out / "marker-gunzip"));
     }
     // The operator can confirm the resolved origin explicitly.
     {
