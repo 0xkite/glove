@@ -215,6 +215,7 @@ auto build_profile(const options& opts, const std::filesystem::path& runtime_roo
     profile.allow_loopback_listen = opts.allow_loopback_listen;
     profile.system_services = opts.system_services;
     profile.service_ports = opts.service_ports;
+    profile.listen_ports = opts.listen_ports;
     for (const auto& endpoint : opts.unix_socket_endpoints) {
         auto resolved = resolve_absolute(endpoint);
         if (!resolved) {

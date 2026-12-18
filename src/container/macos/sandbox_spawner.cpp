@@ -562,6 +562,21 @@ auto generate_sbpl(const profile& prof, std::string_view agent_program, std::str
         p += std::to_string(port);
         p += "\") (socket-domain AF_INET)))\n";
     }
+    for (const std::uint16_t port : prof.listen_ports) {
+        // A guest-owned loopback server: bind, accept and connect on one exact
+        // IPv4 TCP port. SBPL cannot name 127.0.0.1 (hosts are `*` or
+        // `localhost`), and `localhost` also matches a wildcard bind of this
+        // port, so the exposure is documented on profile::listen_ports. An
+        // inbound remote filter is not usable: inbound is checked at listen()
+        // time, before any peer exists, and would refuse every listen.
+        const std::string address = "\"localhost:" + std::to_string(port) + "\")";
+        p += "(allow network-bind (require-all (local tcp " + address +
+             " (socket-domain AF_INET)))\n";
+        p += "(allow network-inbound (require-all (local tcp " + address +
+             " (socket-domain AF_INET)))\n";
+        p += "(allow network-outbound (require-all (remote tcp " + address +
+             " (socket-domain AF_INET)))\n";
+    }
     if (prof.proxy) {
         // The egress proxy always advertises a numeric 127.0.0.1 URL, so the
         // AF_INET socket-domain filter costs nothing and keeps this rule from
@@ -714,7 +729,9 @@ auto sandboxed_env(const profile& prof) -> std::vector<std::string> {
              {"HTTPS_PROXY=", "https_proxy=", "HTTP_PROXY=", "http_proxy=", "ALL_PROXY="}) {
             env.emplace_back(std::string{key} + prof.proxy->url);
         }
-        if (!prof.service_ports.empty()) {
+        // Loopback services and guest-owned listeners are direct connections;
+        // routed through the proxy they would be refused as non-HTTPS egress.
+        if (!prof.service_ports.empty() || !prof.listen_ports.empty()) {
             if (!has_environment_name(env, "NO_PROXY")) {
                 env.emplace_back("NO_PROXY=127.0.0.1,localhost");
             }

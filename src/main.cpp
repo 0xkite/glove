@@ -221,6 +221,10 @@ void print_exec_usage() {
         "                          works with --share-credential; no credential)\n"
         "  --unix-socket <path>    allow connect() to a host Unix-domain socket (repeatable;\n"
         "                          macOS only)\n"
+        "  --listen-port <port>    let the agent bind, accept and connect on one exact\n"
+        "                          127.0.0.1 TCP port, e.g. for its own local server\n"
+        "                          (repeatable; macOS only; reachable from the host, and\n"
+        "                          from the network if the agent binds 0.0.0.0)\n"
         "  --path-dir <dir>        prepend a directory to sandbox PATH (repeatable)\n"
         "  --system-service <name> opt in to a host system service from the catalog\n"
         "                          (%s; repeatable; default none)\n"
@@ -289,6 +293,10 @@ void print_shell_usage() {
         "                          works with --share-credential; no credential)\n"
         "  --unix-socket <path>    allow connect() to a host Unix-domain socket (repeatable;\n"
         "                          macOS only)\n"
+        "  --listen-port <port>    let the agent bind, accept and connect on one exact\n"
+        "                          127.0.0.1 TCP port, e.g. for its own local server\n"
+        "                          (repeatable; macOS only; reachable from the host, and\n"
+        "                          from the network if the agent binds 0.0.0.0)\n"
         "  --path-dir <dir>        prepend a directory to sandbox PATH (repeatable)\n"
         "  --system-service <name> opt in to a host system service from the catalog\n"
         "                          (%s; repeatable; default none)\n"
@@ -352,6 +360,10 @@ void print_loop_usage() {
         "                          works with --share-credential; no credential)\n"
         "  --unix-socket <path>    allow connect() to a host Unix-domain socket (repeatable;\n"
         "                          macOS only)\n"
+        "  --listen-port <port>    let the agent bind, accept and connect on one exact\n"
+        "                          127.0.0.1 TCP port, e.g. for its own local server\n"
+        "                          (repeatable; macOS only; reachable from the host, and\n"
+        "                          from the network if the agent binds 0.0.0.0)\n"
         "  --path-dir <dir>        prepend a directory to sandbox PATH (repeatable)\n"
         "  --system-service <name> opt in to a host system service from the catalog\n"
         "                          (%s; repeatable; default none)\n"
@@ -726,6 +738,33 @@ auto parse_sandbox_flag(
             return 2;
         }
         opts.service_ports.push_back(static_cast<std::uint16_t>(port_val));
+        i += 2;
+        return 0;
+    }
+    if (a == "--listen-port") {
+        if (i + 1 >= args.size()) {
+            std::fprintf(
+                stderr,
+                "glove %.*s: --listen-port needs an argument\n",
+                static_cast<int>(cmd_name.size()),
+                cmd_name.data()
+            );
+            return 2;
+        }
+        int port_val = 0;
+        const std::string_view pstr{args[i + 1]};
+        const auto [ptr, ec] = std::from_chars(pstr.data(), pstr.data() + pstr.size(), port_val);
+        if (pstr.empty() || ec != std::errc{} || ptr != pstr.data() + pstr.size() || port_val < 1 ||
+            port_val > 65535) {
+            std::fprintf(
+                stderr,
+                "glove %.*s: --listen-port must be an integer in [1, 65535]\n",
+                static_cast<int>(cmd_name.size()),
+                cmd_name.data()
+            );
+            return 2;
+        }
+        opts.listen_ports.push_back(static_cast<std::uint16_t>(port_val));
         i += 2;
         return 0;
     }
@@ -1948,6 +1987,9 @@ auto shell_subcommand(std::span<char* const> args) -> int {
         loaded.egress.insert(loaded.egress.end(), opts.egress.begin(), opts.egress.end());
         loaded.service_ports.insert(
             loaded.service_ports.end(), opts.service_ports.begin(), opts.service_ports.end()
+        );
+        loaded.listen_ports.insert(
+            loaded.listen_ports.end(), opts.listen_ports.begin(), opts.listen_ports.end()
         );
         merge_paths(loaded.unix_socket_endpoints, opts.unix_socket_endpoints);
         merge_paths(loaded.extra_path_dirs, opts.extra_path_dirs);

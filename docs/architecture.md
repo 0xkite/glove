@@ -621,6 +621,30 @@ takes the endpoint. Combined with `--share-credential` or egress it is
 refused (`--bridge-port cannot be used with ...; use --service-port for plain
 loopback services`) instead of being ignored.
 
+### Listen ports
+
+`--listen-port <port>` (repeatable; macOS only) lets the guest run its own
+loopback server and client on one exact IPv4 TCP port: SBPL grants
+`network-bind` and `network-inbound` on `(local tcp "localhost:<port>")` and
+`network-outbound` to `(remote tcp "localhost:<port>")`, all `AF_INET`. It is
+meant for harnesses that split into a local server and a client, for example
+`opencode serve --hostname 127.0.0.1 --port N` with `opencode run --server
+http://127.0.0.1:N`. With egress configured, `NO_PROXY=127.0.0.1,localhost` is
+set so the client does not send that loopback traffic to the proxy. A profile
+refuses port 0, more than 16 ports, and a port equal to the credential bridge,
+the proxy or a service port; duplicates collapse. Linux spawners refuse
+non-empty `listen_ports`; use `--allow-loopback-listen`, which binds inside the
+private network namespace there. On macOS `--allow-loopback-listen` grants
+nothing.
+
+macOS has no private loopback, so the listener is reachable from every host
+process. SBPL hosts are only `*` or `localhost`, and `localhost` also matches a
+wildcard (`0.0.0.0`) bind of the same port, so a guest that binds the wildcard
+is reachable from the network too. An inbound remote-address filter cannot
+close this: `network-inbound` is checked at `listen()`, before any peer exists.
+The guest's server must bind `127.0.0.1` and require authentication (for
+OpenCode, `OPENCODE_PASSWORD`).
+
 ### Unix socket endpoints and `PATH` directories
 
 `--unix-socket <path>` (repeatable; macOS only) grants `connect()`
