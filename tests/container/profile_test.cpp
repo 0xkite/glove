@@ -539,6 +539,53 @@ auto run() -> int {
         REQUIRE(!glove::container::validate(both).has_value());
     }
 
+    // Guest-owned listen ports: sorted, deduplicated, bounded, and never an
+    // alias of the bridge, the proxy or a host service port.
+    {
+        glove::container::profile p;
+        p.listen_ports = {18102, 18100, 18100};
+        auto out = glove::container::validate(p);
+        REQUIRE(out.has_value());
+        REQUIRE((out->listen_ports == std::vector<std::uint16_t>{18100, 18102}));
+
+        p.listen_ports = {0, 18100};
+        auto zero = glove::container::validate(p);
+        REQUIRE(!zero.has_value());
+        REQUIRE(zero.error() == "listen port must be non-zero");
+
+        p.listen_ports.clear();
+        for (std::uint16_t port = 18100; port < 18117; ++port) {
+            p.listen_ports.push_back(port);
+        }
+        REQUIRE(!glove::container::validate(p).has_value());
+
+        glove::container::profile serviced;
+        serviced.service_ports = {18000};
+        serviced.listen_ports = {18001};
+        REQUIRE(glove::container::validate(serviced).has_value());
+        serviced.listen_ports = {18000};
+        auto service_clash = glove::container::validate(serviced);
+        REQUIRE(!service_clash.has_value());
+        REQUIRE(service_clash.error() == "listen port 18000 is a service port");
+
+        glove::container::profile bridged;
+        bridged.bridge_endpoint = glove::container::bridge_endpoint_settings{.port = 9000};
+        bridged.listen_ports = {9000};
+        auto bridge_clash = glove::container::validate(bridged);
+        REQUIRE(!bridge_clash.has_value());
+        REQUIRE(bridge_clash.error() == "listen port 9000 is the credential bridge port");
+
+        glove::container::profile proxied;
+        proxied.proxy =
+            glove::container::proxy_settings{.port = 9100, .url = "http://glove:x@127.0.0.1:9100"};
+        proxied.listen_ports = {18100};
+        REQUIRE(glove::container::validate(proxied).has_value());
+        proxied.listen_ports = {9100};
+        auto proxy_clash = glove::container::validate(proxied);
+        REQUIRE(!proxy_clash.has_value());
+        REQUIRE(proxy_clash.error() == "listen port 9100 is the egress proxy port");
+    }
+
     // Multiple Unix-domain socket endpoints: sorted, deduplicated, bounded at 16.
     {
         glove::container::profile p;

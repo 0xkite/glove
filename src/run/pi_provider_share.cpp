@@ -2,11 +2,12 @@
 
 #include "glove/run/pi_host_config.hpp"
 
+#include "provider_share_common.hpp"
+
 #include <glaze/glaze.hpp>
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <cstddef>
 #include <set>
 #include <string>
@@ -15,9 +16,6 @@
 namespace glove::run {
 
 namespace {
-
-constexpr std::size_t max_config_bytes = 4U * 1024U * 1024U;
-constexpr std::size_t max_secret_bytes = 8192U;
 
 // Method/path limits per Pi API type, relative to the provider base path.
 // Keyed by the wire protocol, not by provider: every provider that speaks one
@@ -41,118 +39,23 @@ constexpr std::array<api_route, 6> api_routes{{
 
 auto parse_object(std::string_view json, std::string_view what)
     -> std::expected<glz::generic, std::string> {
-    if (json.size() > max_config_bytes) {
-        return std::unexpected(std::string{what} + " exceeds the configuration size limit");
-    }
-    const auto first = json.find_first_not_of(" \t\r\n");
-    std::string buffer{first == std::string_view::npos ? std::string_view{"{}"} : json};
-    glz::generic parsed{};
-    if (const auto error = glz::read_json(parsed, buffer); error || !parsed.is_object()) {
-        return std::unexpected(std::string{what} + " is not a JSON object");
-    }
-    return parsed;
+    return detail::parse_provider_object(json, what);
 }
 
 auto string_field(const glz::generic::object_t& object, std::string_view key)
     -> std::optional<std::string> {
-    const auto found = object.find(key);
-    if (found == object.end() || !found->second.is_string()) {
-        return std::nullopt;
-    }
-    return found->second.get_string();
+    return detail::json_string_field(object, key);
 }
 
 auto object_field(const glz::generic::object_t& object, std::string_view key)
     -> const glz::generic::object_t* {
-    const auto found = object.find(key);
-    if (found == object.end() || !found->second.is_object()) {
-        return nullptr;
-    }
-    return &found->second.get_object();
+    return detail::json_object_field(object, key);
 }
 
-struct upstream {
-    std::string host;
-    std::uint16_t port = 443;
-    std::string path;
+using upstream = detail::provider_upstream;
 
-    auto operator<=>(const upstream&) const = default;
-};
-
-auto is_loopback_host(std::string_view host) -> bool {
-    return host == "localhost" || host.ends_with(".localhost") || host.starts_with("127.") ||
-           host == "0.0.0.0";
-}
-
-// HTTPS only; a host name of [a-z0-9.-] with at least one dot; an optional
-// numeric port; a path of non-empty, non-dot segments. Anything a client or an
-// upstream could read differently (templates, userinfo, query, fragment,
-// backslash, whitespace, controls) is refused rather than normalised.
 auto parse_base_url(std::string_view url) -> std::expected<upstream, std::string> {
-    constexpr std::string_view scheme = "https://";
-    if (!url.starts_with(scheme)) {
-        return std::unexpected(std::string{"base URL is not https"});
-    }
-    for (const char ch : url) {
-        const auto byte = static_cast<unsigned char>(ch);
-        if (byte <= 0x20U || byte >= 0x7FU || ch == '{' || ch == '}' || ch == '@' || ch == '?' ||
-            ch == '#' || ch == '\\' || ch == '%') {
-            return std::unexpected(std::string{"base URL is templated or ambiguous"});
-        }
-    }
-    const auto rest = url.substr(scheme.size());
-    const auto slash = rest.find('/');
-    const auto authority = rest.substr(0, slash);
-    std::string_view path =
-        slash == std::string_view::npos ? std::string_view{} : rest.substr(slash);
-    upstream out;
-    const auto colon = authority.find(':');
-    std::string host{authority.substr(0, colon)};
-    std::ranges::transform(host, host.begin(), [](char c) {
-        return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-    });
-    // A DNS name: dotted, no trailing dot, and a top-level label with a
-    // letter, which excludes dotted-decimal, hex, and octal IPv4 forms.
-    const auto top_label = host.substr(host.rfind('.') + 1);
-    if (host.empty() || host.find('.') == std::string::npos || host.ends_with('.') ||
-        host.starts_with('.') || host.find("..") != std::string::npos ||
-        !std::ranges::any_of(top_label, [](char c) { return c >= 'a' && c <= 'z'; }) ||
-        !std::ranges::all_of(host, [](char c) {
-            return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-';
-        })) {
-        return std::unexpected(std::string{"base URL host is not a DNS name"});
-    }
-    if (is_loopback_host(host)) {
-        return std::unexpected(
-            std::string{"base URL is loopback; a local provider needs no shared credential"}
-        );
-    }
-    if (colon != std::string_view::npos) {
-        const auto digits = authority.substr(colon + 1);
-        unsigned value = 0;
-        const auto* end = digits.data() + digits.size();
-        const auto [ptr, ec] = std::from_chars(digits.data(), end, value);
-        if (digits.empty() || ec != std::errc{} || ptr != end || value == 0 || value > 65535) {
-            return std::unexpected(std::string{"base URL port is invalid"});
-        }
-        out.port = static_cast<std::uint16_t>(value);
-    }
-    while (path.ends_with('/')) {
-        path.remove_suffix(1);
-    }
-    std::size_t start = 0;
-    while (start < path.size()) {
-        const auto next = path.find('/', start + 1);
-        const auto segment =
-            path.substr(start + 1, next == std::string_view::npos ? next : next - start - 1);
-        if (segment.empty() || segment == "." || segment == "..") {
-            return std::unexpected(std::string{"base URL path has an empty or dot segment"});
-        }
-        start = next == std::string_view::npos ? path.size() : next;
-    }
-    out.host = std::move(host);
-    out.path = std::string{path};
-    return out;
+    return detail::parse_provider_base_url(url);
 }
 
 auto is_env_reference(std::string_view value) -> std::optional<std::string_view> {
@@ -179,16 +82,15 @@ auto is_env_reference(std::string_view value) -> std::optional<std::string_view>
 auto checked_secret(
     std::string value, std::string_view name, std::optional<std::string> variable = std::nullopt
 ) -> std::expected<pi_shared_secret, std::string> {
-    if (value.empty() || value.size() > max_secret_bytes || !std::ranges::all_of(value, [](char c) {
-            const auto byte = static_cast<unsigned char>(c);
-            return byte > 0x20U && byte < 0x7FU;
-        })) {
-        return std::unexpected(
-            "the API key for Pi provider '" + std::string{name} +
-            "' is empty, too long, or contains whitespace or control bytes"
-        );
+    auto checked = detail::checked_provider_secret_value(
+        std::move(value), "Pi provider '" + printable(name) + "'"
+    );
+    if (!checked) {
+        return std::unexpected(checked.error());
     }
-    return pi_shared_secret{.value = std::move(value), .environment_variable = std::move(variable)};
+    return pi_shared_secret{
+        .value = std::move(*checked), .environment_variable = std::move(variable)
+    };
 }
 
 // Pi's default variable for most providers: `deepseek` -> `DEEPSEEK_API_KEY`.

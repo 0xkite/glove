@@ -36,6 +36,12 @@ inline constexpr std::string_view service_ports_unsupported_on_linux =
 inline constexpr std::string_view unix_sockets_unsupported_on_linux =
     "unix socket endpoints are not supported on Linux yet";
 
+// Linux launches already isolate loopback in a network namespace, where
+// `allow_loopback_listen` grants private listeners; fixed listen ports are a
+// macOS grant, so Linux spawners refuse a non-empty `profile::listen_ports`.
+inline constexpr std::string_view listen_ports_unsupported_on_linux =
+    "listen ports are not supported on Linux; use --allow-loopback-listen";
+
 struct proxy_settings {
     std::uint16_t port = 0;
     // Credential-bearing loopback URL injected into the standard proxy
@@ -246,6 +252,19 @@ struct profile {
     // zero port, more than 16 ports, and the bridge or proxy port. macOS grants
     // each exact 127.0.0.1 TCP port in SBPL; Linux refuses a non-empty list.
     std::vector<std::uint16_t> service_ports;
+
+    // Exact 127.0.0.1 TCP ports the guest may bind, accept on and connect to,
+    // for a guest that runs its own local server and client (for example
+    // `opencode serve --port N` plus `opencode run --server`). macOS has no
+    // private loopback, so such a listener is reachable from host loopback
+    // too. SBPL's only host forms are `*` and `localhost`, and `localhost`
+    // also admits a wildcard (0.0.0.0) bind of the same port, so a guest that
+    // binds the wildcard is reachable from the network as well: the guest's
+    // server must bind 127.0.0.1 and authenticate. No other port and no IPv6
+    // bind is granted.
+    // validate() sorts and deduplicates them and refuses a zero port, more
+    // than 16 ports, and the bridge, proxy or a service port.
+    std::vector<std::uint16_t> listen_ports;
 
     // When present, launch is rejected unless the selected spawner reports
     // complete enforcement and observable receipts for every limit.

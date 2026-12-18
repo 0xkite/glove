@@ -221,6 +221,10 @@ void print_exec_usage() {
         "                          works with --share-credential; no credential)\n"
         "  --unix-socket <path>    allow connect() to a host Unix-domain socket (repeatable;\n"
         "                          macOS only)\n"
+        "  --listen-port <port>    let the agent bind, accept and connect on one exact\n"
+        "                          127.0.0.1 TCP port, e.g. for its own local server\n"
+        "                          (repeatable; macOS only; reachable from the host, and\n"
+        "                          from the network if the agent binds 0.0.0.0)\n"
         "  --path-dir <dir>        prepend a directory to sandbox PATH (repeatable)\n"
         "  --system-service <name> opt in to a host system service from the catalog\n"
         "                          (%s; repeatable; default none)\n"
@@ -249,6 +253,14 @@ void print_exec_usage() {
         "                          endpoint into the sandbox, and injects the real key\n"
         "                          on the host side; the sandbox sees only an ephemeral\n"
         "                          session nonce.\n"
+        "  --share-credential <provider>\n"
+        "                          with --agent opencode: mediate the host OpenCode\n"
+        "                          provider API key from OpenCode's own catalog, config\n"
+        "                          and credential export; the sandbox gets a session\n"
+        "                          nonce, never the key\n"
+        "  --share-credential-origin <host>\n"
+        "                          confirm the host when host OpenCode config overrides\n"
+        "                          the catalog provider origin\n"
         "  -h, --help              show this help and exit\n",
         glove::container::system_service_names().c_str()
     );
@@ -289,6 +301,10 @@ void print_shell_usage() {
         "                          works with --share-credential; no credential)\n"
         "  --unix-socket <path>    allow connect() to a host Unix-domain socket (repeatable;\n"
         "                          macOS only)\n"
+        "  --listen-port <port>    let the agent bind, accept and connect on one exact\n"
+        "                          127.0.0.1 TCP port, e.g. for its own local server\n"
+        "                          (repeatable; macOS only; reachable from the host, and\n"
+        "                          from the network if the agent binds 0.0.0.0)\n"
         "  --path-dir <dir>        prepend a directory to sandbox PATH (repeatable)\n"
         "  --system-service <name> opt in to a host system service from the catalog\n"
         "                          (%s; repeatable; default none)\n"
@@ -352,6 +368,10 @@ void print_loop_usage() {
         "                          works with --share-credential; no credential)\n"
         "  --unix-socket <path>    allow connect() to a host Unix-domain socket (repeatable;\n"
         "                          macOS only)\n"
+        "  --listen-port <port>    let the agent bind, accept and connect on one exact\n"
+        "                          127.0.0.1 TCP port, e.g. for its own local server\n"
+        "                          (repeatable; macOS only; reachable from the host, and\n"
+        "                          from the network if the agent binds 0.0.0.0)\n"
         "  --path-dir <dir>        prepend a directory to sandbox PATH (repeatable)\n"
         "  --system-service <name> opt in to a host system service from the catalog\n"
         "                          (%s; repeatable; default none)\n"
@@ -433,10 +453,11 @@ auto parse_sandbox_flag(
         return 0;
     }
     if (a == "--share-credential" || a == "--share-credential-origin") {
-        if (cmd_name != "shell") {
+        if (cmd_name != "shell" && cmd_name != "exec") {
             std::fprintf(
                 stderr,
-                "glove %.*s: %.*s is supported only by glove shell --agent pi\n",
+                "glove %.*s: %.*s is supported only by glove shell --agent pi or glove exec "
+                "--agent opencode\n",
                 static_cast<int>(cmd_name.size()),
                 cmd_name.data(),
                 static_cast<int>(a.size()),
@@ -729,6 +750,33 @@ auto parse_sandbox_flag(
         i += 2;
         return 0;
     }
+    if (a == "--listen-port") {
+        if (i + 1 >= args.size()) {
+            std::fprintf(
+                stderr,
+                "glove %.*s: --listen-port needs an argument\n",
+                static_cast<int>(cmd_name.size()),
+                cmd_name.data()
+            );
+            return 2;
+        }
+        int port_val = 0;
+        const std::string_view pstr{args[i + 1]};
+        const auto [ptr, ec] = std::from_chars(pstr.data(), pstr.data() + pstr.size(), port_val);
+        if (pstr.empty() || ec != std::errc{} || ptr != pstr.data() + pstr.size() || port_val < 1 ||
+            port_val > 65535) {
+            std::fprintf(
+                stderr,
+                "glove %.*s: --listen-port must be an integer in [1, 65535]\n",
+                static_cast<int>(cmd_name.size()),
+                cmd_name.data()
+            );
+            return 2;
+        }
+        opts.listen_ports.push_back(static_cast<std::uint16_t>(port_val));
+        i += 2;
+        return 0;
+    }
     if (a == "--unix-socket") {
         if (i + 1 >= args.size()) {
             std::fprintf(
@@ -889,6 +937,41 @@ auto exec_subcommand(std::span<char* const> args) -> int {
     }
     if (!apply_profile_flag(profile_name, opts, "exec")) {
         return 1;
+    }
+    if (opts.share_credential_origin && !opts.share_credential) {
+        std::fprintf(stderr, "glove exec: --share-credential-origin requires --share-credential\n");
+        return 2;
+    }
+    if (opts.share_credential) {
+        if (opts.agent_preset != "opencode") {
+            std::fprintf(stderr, "glove exec: --share-credential requires --agent opencode\n");
+            return 2;
+        }
+        if (!opts.egress.empty()) {
+            std::fprintf(
+                stderr,
+                "glove exec: --share-credential cannot be combined with --egress-allow: the "
+                "provider is reached only through the credentialed endpoint\n"
+            );
+            return 2;
+        }
+        for (const auto& name : opts.environment_names) {
+            if (name.find("API_KEY") != std::string::npos || name.ends_with("_TOKEN") ||
+                name.ends_with("_SECRET")) {
+                std::fprintf(
+                    stderr,
+                    "glove exec: --share-credential cannot be combined with --env of a key, "
+                    "token, or secret variable\n"
+                );
+                return 2;
+            }
+        }
+        opts.agent_preset = "opencode-shared";
+    } else if (opts.agent_preset == "opencode") {
+        std::fprintf(
+            stderr, "glove exec: --agent opencode requires --share-credential <provider>\n"
+        );
+        return 2;
     }
 
     auto code = glove::run::exec(opts);
@@ -1948,6 +2031,9 @@ auto shell_subcommand(std::span<char* const> args) -> int {
         loaded.egress.insert(loaded.egress.end(), opts.egress.begin(), opts.egress.end());
         loaded.service_ports.insert(
             loaded.service_ports.end(), opts.service_ports.begin(), opts.service_ports.end()
+        );
+        loaded.listen_ports.insert(
+            loaded.listen_ports.end(), opts.listen_ports.begin(), opts.listen_ports.end()
         );
         merge_paths(loaded.unix_socket_endpoints, opts.unix_socket_endpoints);
         merge_paths(loaded.extra_path_dirs, opts.extra_path_dirs);

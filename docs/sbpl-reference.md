@@ -238,6 +238,13 @@ cannot, get inode binding.
   `remote ip` does not distinguish transport, so a UDP probe passes it unless a
   `socket-domain` filter excludes it.
 - **[verified] (N8)** A filtered network allow outranks `(deny network*)`.
+- **[observed, not in the probe harness]** `(allow network-bind (local tcp
+  "localhost:PORT"))` also admits a wildcard (`0.0.0.0`) bind of PORT, and a
+  numeric host is rejected ("host must be * or localhost"). `network-inbound`
+  is evaluated at `listen()`, so adding a `(remote ...)` filter to it refuses
+  every listener. A guest connect to this host's own LAN address on PORT
+  matched `(remote tcp "localhost:PORT")`. See `--listen-port` in
+  architecture.md.
 - **[verified] (Y1, Y2)** `(import "system.sb")` grants exactly one network
   endpoint — the host syslog datagram socket at `/private/var/run/syslog` — and a
   filtered `(deny network-outbound (subpath "/private/var/run"))` closes it.

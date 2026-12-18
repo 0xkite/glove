@@ -17,6 +17,7 @@
 #include "glove/reflect/codegen.hpp"
 #include "glove/reflect/extension.hpp"
 #include "glove/run/launch_profile.hpp"
+#include "glove/run/opencode_provider_share.hpp"
 #include "glove/run/pi_host_config.hpp"
 #include "glove/run/pi_provider_share.hpp"
 #include "glove/version.hpp"
@@ -24,6 +25,7 @@
 #include "audit_journal.hpp"
 #include "decoys.hpp"
 #include "exit_audit.hpp"
+#include "opencode_host_data.hpp"
 #include "provider_endpoint.hpp"
 #include "secret_resolve.hpp"
 
@@ -215,6 +217,7 @@ auto build_profile(const options& opts, const std::filesystem::path& runtime_roo
     profile.allow_loopback_listen = opts.allow_loopback_listen;
     profile.system_services = opts.system_services;
     profile.service_ports = opts.service_ports;
+    profile.listen_ports = opts.listen_ports;
     for (const auto& endpoint : opts.unix_socket_endpoints) {
         auto resolved = resolve_absolute(endpoint);
         if (!resolved) {
@@ -1282,6 +1285,12 @@ struct preset_startup {
     std::string pi_models_provider;
     std::string pi_base_url;
     std::string pi_nonce;
+    // Guest OpenCode config override: provider name, key variable names,
+    // endpoint base URL and session nonce.
+    std::string opencode_provider;
+    std::vector<std::string> opencode_key_env_vars;
+    std::string opencode_base_url;
+    std::string opencode_nonce;
 };
 
 // Pi's managed install keeps one provider catalog file per provider under the
@@ -1519,6 +1528,187 @@ auto start_shared_pi_provider(
     return startup;
 }
 
+auto overlaps_guarded_path(const std::filesystem::path& path, const std::filesystem::path& guarded)
+    -> bool {
+#if defined(__APPLE__)
+    // APFS is usually case-insensitive: ~/.PI names ~/.pi.
+    const auto fold = [](const std::filesystem::path& value) {
+        std::string text = value.lexically_normal().string();
+        std::ranges::transform(text, text.begin(), [](char c) {
+            return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+        });
+        return std::filesystem::path{text};
+    };
+    return path_within(fold(path), fold(guarded)) || path_within(fold(guarded), fold(path));
+#else
+    return path_within(path, guarded) || path_within(guarded, path);
+#endif
+}
+
+// Resolve an OpenCode V2 provider from OpenCode's own catalog, host config and
+// credential export, start one client-placed endpoint, and return the guest
+// staging description. The real key never leaves the host.
+auto start_shared_opencode_provider(
+    const options& opts,
+    const glove::container::profile&, // profile is validated after staging
+    const std::shared_ptr<glove::audit::sink>& sink
+) -> std::expected<preset_startup, std::string> {
+    const std::string name = opts.share_credential.value_or(std::string{});
+    const char* home = std::getenv("HOME");
+    if (home == nullptr || *home == '\0') {
+        return std::unexpected(
+            std::string{"--share-credential needs HOME to find host OpenCode data"}
+        );
+    }
+    if (!valid_pi_provider_name(name)) {
+        return std::unexpected("invalid OpenCode provider name '" + printable(name) + "'");
+    }
+    auto paths = detail::resolve_opencode_host_paths(std::filesystem::path{home});
+    if (!paths) {
+        return std::unexpected(paths.error());
+    }
+    // Host OpenCode data decides which key is shared and where it is sent. A
+    // sandbox that can write it could redirect a later launch, so no writable
+    // mount may overlap it.
+    std::vector<std::string> writable = opts.writable;
+    if (opts.workspace) {
+        writable.push_back(opts.workspace->string());
+    }
+    for (const auto& raw : writable) {
+        std::error_code ec;
+        const auto path = std::filesystem::weakly_canonical(std::filesystem::path{raw}, ec);
+        if (ec) {
+            return std::unexpected(
+                std::string{"--share-credential cannot resolve a writable path: "} + printable(raw)
+            );
+        }
+        for (const auto& guarded : paths->guarded_paths) {
+            if (overlaps_guarded_path(path, guarded)) {
+                return std::unexpected(
+                    "--share-credential refuses a writable workspace or --write path that "
+                    "overlaps host OpenCode data: " +
+                    printable(raw)
+                );
+            }
+        }
+    }
+    auto config = detail::read_opencode_host_config(*paths);
+    if (!config) {
+        return std::unexpected(config.error());
+    }
+    const std::string catalog = detail::read_opencode_host_catalog(*paths);
+    auto provider = resolve_opencode_shared_provider(name, catalog, *config);
+    if (!provider) {
+        return std::unexpected(provider.error());
+    }
+    const bool redirected =
+        provider->endpoint.origin_from_models_json && !provider->endpoint.catalog_hosts.empty() &&
+        std::ranges::find(provider->endpoint.catalog_hosts, provider->endpoint.host) ==
+            provider->endpoint.catalog_hosts.end();
+    if (opts.share_credential_origin && *opts.share_credential_origin != provider->endpoint.host) {
+        return std::unexpected(
+            "--share-credential-origin " + printable(*opts.share_credential_origin) +
+            " does not match the resolved host " + provider->endpoint.host
+        );
+    }
+    if (redirected && !opts.share_credential_origin) {
+        return std::unexpected(
+            "OpenCode provider '" + printable(name) + "' is redirected by host config to " +
+            provider->endpoint.host + "; confirm with --share-credential-origin " +
+            provider->endpoint.host
+        );
+    }
+    auto exported = detail::read_opencode_host_auth_export(*paths, name);
+    if (!exported) {
+        return std::unexpected(exported.error());
+    }
+    auto secret = opencode_shared_provider_secret(name, *exported);
+    if (!secret) {
+        return std::unexpected(secret.error());
+    }
+    // A forwarded variable would hand the sandbox the real secret beside the
+    // mediated one; a profile or --env value must not collide with the guest
+    // nonce variable either.
+    for (const auto& forwarded : opts.environment_names) {
+        const char* value = std::getenv(forwarded.c_str());
+        if (value != nullptr && secret->value == value) {
+            return std::unexpected(
+                "--share-credential cannot be combined with --env " + printable(forwarded) +
+                ", which carries the shared secret"
+            );
+        }
+        if (std::ranges::find(provider->key_environment_variables, forwarded) !=
+            provider->key_environment_variables.end()) {
+            return std::unexpected(
+                "--share-credential cannot be combined with --env " + printable(forwarded) +
+                ", which carries the guest session nonce"
+            );
+        }
+    }
+    for (const auto& entry : opts.environment_values) {
+        if (entry.value == secret->value) {
+            return std::unexpected(
+                "--share-credential cannot be combined with environment value " +
+                printable(entry.name) + ", which carries the shared secret"
+            );
+        }
+        if (std::ranges::find(provider->key_environment_variables, entry.name) !=
+            provider->key_environment_variables.end()) {
+            return std::unexpected(
+                "--share-credential cannot set environment value " + printable(entry.name) +
+                " beside the guest session nonce"
+            );
+        }
+    }
+    std::fprintf(
+        stderr,
+        "glove: sharing the host credential for OpenCode provider '%s' with https://%s:%u%s "
+        "only\n",
+        name.c_str(),
+        provider->endpoint.host.c_str(),
+        static_cast<unsigned>(provider->endpoint.port),
+        printable(provider->endpoint.base_path).c_str()
+    );
+    auto nonce = random_session_nonce();
+    if (!nonce) {
+        return std::unexpected(nonce.error());
+    }
+    auto endpoint_options = detail::make_shared_provider_endpoint_options(
+        provider->endpoint, std::move(secret->value), *nonce
+    );
+    if (!endpoint_options) {
+        return std::unexpected(endpoint_options.error());
+    }
+    endpoint_options->on_event =
+        [sink](const glove::net::endpoint_event& event) -> std::expected<void, std::string> {
+        return detail::record_endpoint_event(sink, event);
+    };
+    endpoint_options->limits = {
+        .max_requests = opts.max_model_requests,
+        .max_requests_per_minute = opts.max_model_requests_per_minute,
+        .max_tokens = opts.max_model_tokens,
+    };
+    auto endpoint = glove::net::start_credentialed_endpoint(std::move(*endpoint_options));
+    if (!endpoint) {
+        return std::unexpected(std::string{"credentialed endpoint: "} + endpoint.error());
+    }
+    auto base_url = (*endpoint)->base_url(glove::net::endpoint_provider::client_placed);
+    if (!base_url) {
+        return std::unexpected(base_url.error());
+    }
+    preset_startup startup;
+    startup.bridge = glove::container::bridge_endpoint_settings{.port = (*endpoint)->port()};
+    startup.opencode_provider = provider->endpoint.name;
+    startup.opencode_key_env_vars = provider->key_environment_variables;
+    startup.opencode_base_url = *base_url + provider->endpoint.base_path;
+    startup.opencode_nonce = *nonce;
+    for (const auto& variable : provider->key_environment_variables) {
+        startup.environment.push_back(variable + "=" + *nonce);
+    }
+    startup.endpoint = std::move(*endpoint);
+    return startup;
+}
+
 // Start the mediated reverse endpoint for `--agent <preset>` and compute the
 // environment that steers the client at it. The real provider secret is read
 // only here, on the host, and is never placed in the child environment.
@@ -1529,9 +1719,13 @@ auto start_agent_preset(
 ) -> std::expected<preset_startup, std::string> {
     preset_startup startup;
     if (opts.share_credential) {
+        if (opts.agent_preset == "opencode-shared") {
+            return start_shared_opencode_provider(opts, profile, sink);
+        }
         if (opts.agent_preset != "pi-shared") {
             return std::unexpected(
-                std::string{"--share-credential is supported only by glove shell --agent pi"}
+                std::string{"--share-credential needs an agent preset: --agent pi (glove shell) "
+                            "or --agent opencode (glove exec)"}
             );
         }
         return start_shared_pi_provider(opts, profile, sink);
@@ -1688,6 +1882,26 @@ auto stage_mediated_pi_provider(
     }
     if (!replace_file_0600(models_path, *mediated)) {
         return std::unexpected(std::string{"cannot write the guest Pi models.json"});
+    }
+    return {};
+}
+
+// Point the guest OpenCode provider at the credentialed endpoint. The guest
+// config carries only the loopback base URL and nonce-bearing key variables.
+auto stage_mediated_opencode_provider(
+    const glove::container::profile& profile, const preset_startup& preset
+) -> std::expected<void, std::string> {
+    if (!profile.home_dir) {
+        return std::unexpected(std::string{"--share-credential needs a private sandbox HOME"});
+    }
+    auto staged = detail::stage_opencode_shared_provider(
+        std::filesystem::path{*profile.home_dir},
+        preset.opencode_provider,
+        preset.opencode_key_env_vars,
+        preset.opencode_base_url
+    );
+    if (!staged) {
+        return std::unexpected(staged.error());
     }
     return {};
 }
@@ -2484,6 +2698,11 @@ auto exec(const options& opts) -> std::expected<int, std::string> {
     }
     if (!preset->pi_models_provider.empty()) {
         if (auto staged = stage_mediated_pi_provider(*profile, *preset); !staged) {
+            return std::unexpected(staged.error());
+        }
+    }
+    if (!preset->opencode_provider.empty()) {
+        if (auto staged = stage_mediated_opencode_provider(*profile, *preset); !staged) {
             return std::unexpected(staged.error());
         }
     }

@@ -678,6 +678,35 @@ auto validate(const profile& p) -> std::expected<profile, std::string> {
             );
         }
     }
+    std::ranges::sort(copy.listen_ports);
+    const auto duplicate_listen = std::ranges::unique(copy.listen_ports);
+    copy.listen_ports.erase(duplicate_listen.begin(), duplicate_listen.end());
+    if (!copy.listen_ports.empty() && copy.listen_ports.front() == 0) {
+        return std::unexpected(std::string{"listen port must be non-zero"});
+    }
+    if (copy.listen_ports.size() > max_service_ports) {
+        return std::unexpected(
+            std::string{"at most "} + std::to_string(max_service_ports) + " listen ports"
+        );
+    }
+    for (const std::uint16_t port : copy.listen_ports) {
+        // A listen port the guest owns must not alias a host endpoint the
+        // guest is separately granted: that would let a guest listener
+        // impersonate the credential bridge, the proxy or a host service.
+        if (copy.bridge_endpoint && copy.bridge_endpoint->port == port) {
+            return std::unexpected(
+                "listen port " + std::to_string(port) + " is the credential bridge port"
+            );
+        }
+        if (copy.proxy && copy.proxy->port == port) {
+            return std::unexpected(
+                "listen port " + std::to_string(port) + " is the egress proxy port"
+            );
+        }
+        if (std::ranges::binary_search(copy.service_ports, port)) {
+            return std::unexpected("listen port " + std::to_string(port) + " is a service port");
+        }
+    }
     if (copy.required_limits) {
         const auto& limits = *copy.required_limits;
         if (limits.cpu_time_ms == 0 || limits.memory_bytes == 0 || limits.pids == 0 ||

@@ -104,6 +104,9 @@ struct options {
     std::optional<std::uint16_t> bridge_port;
     // Plain host-loopback TCP service ports (declaration only in the red commit).
     std::vector<std::uint16_t> service_ports;
+    // Exact 127.0.0.1 TCP ports the guest may bind, accept on and connect to
+    // (macOS; see container::profile::listen_ports).
+    std::vector<std::uint16_t> listen_ports;
     // Additional Unix-domain sockets the guest may connect() to on macOS.
     std::vector<std::string> unix_socket_endpoints;
     // Materialize guest agent configuration (e.g. ~/.pi/agent/models.json and
