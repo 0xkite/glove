@@ -4,6 +4,7 @@
 #include "glove/container/image_identity.hpp"
 #include "glove/control/remote_validation.hpp"
 #include "glove/detail/identifier_grammar.hpp"
+#include "glove/detail/transparent_string_map.hpp"
 #include "glove/detail/unique_fd.hpp"
 
 #include <dirent.h>
@@ -1128,9 +1129,9 @@ private:
     mutable std::mutex mutex_;
     std::mutex watchdog_mutex_;
     std::vector<watchdog_record> watchdog_records_;
-    std::unordered_map<std::string, session_state> sessions_;
+    glove::detail::transparent_string_map<session_state> sessions_;
     std::deque<tombstone> tombstones_;
-    std::unordered_map<std::string, replay_entry> replays_;
+    glove::detail::transparent_string_map<replay_entry> replays_;
     std::thread watchdog_;
     std::atomic<bool> watchdog_stop_requested_{false};
     std::atomic<bool> watchdog_failed_{false};

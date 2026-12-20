@@ -6,6 +6,7 @@
 // directly to `glove::kernel::registry` and MCP `tools/list` / `tools/call` without
 // hand-written JSON-Schema strings or manual argument deserialization.
 
+#include "glove/detail/transparent_string_map.hpp"
 #include "glove/kernel/extension.hpp"
 #include "glove/mcp/messages.hpp"
 #include "glove/reflect/codegen.hpp"
@@ -201,7 +202,7 @@ public:
 
     auto invoke(std::string_view tool_name, std::string_view arguments_json)
         -> std::expected<glove::mcp::tool_call_result, std::string> override {
-        const auto it = handlers_.find(std::string{tool_name});
+        const auto it = handlers_.find(tool_name);
         if (it == handlers_.end()) {
             return glove::mcp::tool_call_result{
                 .status = glove::mcp::tool_call_status::tool_not_found,
@@ -216,7 +217,7 @@ public:
 private:
     std::string name_;
     std::vector<glove::mcp::tool_descriptor> descriptors_;
-    std::unordered_map<std::string, handler_t> handlers_;
+    glove::detail::transparent_string_map<handler_t> handlers_;
 };
 
 } // namespace glove::reflect

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "glove/detail/transparent_string_map.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -185,7 +187,7 @@ public:
     [[nodiscard]] result<resolved_path_grant> resolve(const path_grant_request& request) const;
 
 private:
-    std::unordered_map<std::string, path_alias_policy> policies_;
+    glove::detail::transparent_string_map<path_alias_policy> policies_;
 };
 
 } // namespace glove::supervisor

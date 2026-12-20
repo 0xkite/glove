@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -493,7 +494,7 @@ struct path_exposure_registry::implementation {
     std::map<std::string, root_record> roots;
     std::map<std::pair<std::string, std::uint64_t>, exposure_record> exposures;
     std::map<std::string, std::uint64_t> last_generation;
-    std::map<std::string, request_record> request_records;
+    std::map<std::string, request_record, std::less<>> request_records;
     std::unique_ptr<path_exposure_journal> journal;
 };
 
@@ -987,7 +988,7 @@ auto path_exposure_registry::revoke(
     if (!digest) {
         return std::unexpected(digest.error());
     }
-    if (const auto replay = state_->request_records.find(std::string{request_id});
+    if (const auto replay = state_->request_records.find(request_id);
         replay != state_->request_records.end()) {
         if (replay->second.kind != request_kind::revoke || replay->second.digest != *digest) {
             return std::unexpected(std::string{"path exposure request identifier conflict"});

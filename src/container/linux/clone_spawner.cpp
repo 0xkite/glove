@@ -17,6 +17,7 @@
 
 #include "glove/container/profile.hpp"
 #include "glove/container/spawner.hpp"
+#include "glove/detail/unique_fd.hpp"
 #include "glove/mcp/transport.hpp"
 
 #include "linux_egress_bridge.hpp"
@@ -142,37 +143,7 @@ struct launched_pty_child {
     std::unique_ptr<linux_detail::seccomp_escape_monitor> seccomp_monitor;
 };
 
-class owned_fd {
-public:
-    explicit owned_fd(int descriptor = -1) noexcept : descriptor_{descriptor} {}
-
-    owned_fd(const owned_fd&) = delete;
-    auto operator=(const owned_fd&) -> owned_fd& = delete;
-
-    owned_fd(owned_fd&& other) noexcept : descriptor_{std::exchange(other.descriptor_, -1)} {}
-
-    auto operator=(owned_fd&& other) noexcept -> owned_fd& {
-        if (this != &other) {
-            close();
-            descriptor_ = std::exchange(other.descriptor_, -1);
-        }
-        return *this;
-    }
-
-    ~owned_fd() { close(); }
-
-    [[nodiscard]] auto get() const noexcept -> int { return descriptor_; }
-
-private:
-    void close() noexcept {
-        if (descriptor_ >= 0) {
-            ::close(descriptor_);
-            descriptor_ = -1;
-        }
-    }
-
-    int descriptor_ = -1;
-};
+using owned_fd = glove::detail::unique_fd;
 
 auto errno_message(int error) -> std::string {
     return std::error_code{error, std::generic_category()}.message();

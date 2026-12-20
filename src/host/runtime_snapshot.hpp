@@ -1,6 +1,7 @@
 #pragma once
 
 #include "glove/detail/descriptor_acl.hpp"
+#include "glove/detail/unique_fd.hpp"
 #include "glove/host/runtime_policy.hpp"
 
 #include <fcntl.h>
@@ -37,26 +38,15 @@ ensure_protected_directory(const std::filesystem::path& path, bool private_final
         );
     }
 
-    struct owned_fd {
-        int value;
+    glove::detail::unique_fd parent{
+        ::open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    };
 
-        explicit owned_fd(int fd) : value{fd} {}
-
-        owned_fd(const owned_fd&) = delete;
-        auto operator=(const owned_fd&) -> owned_fd& = delete;
-
-        ~owned_fd() {
-            if (value >= 0) {
-                (void)::close(value);
-            }
-        }
-    } parent{::open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)};
-
-    if (parent.value < 0) {
+    if (parent.get() < 0) {
         return std::unexpected(system_error("open protected harness root"));
     }
     if (auto acl =
-            glove::detail::check_descriptor_acl(parent.value, glove::detail::acl_scope::integrity);
+            glove::detail::check_descriptor_acl(parent.get(), glove::detail::acl_scope::integrity);
         !acl) {
         return acl;
     }
@@ -69,17 +59,17 @@ ensure_protected_directory(const std::filesystem::path& path, bool private_final
         walked /= component;
         struct stat named{};
         bool created = false;
-        if (::fstatat(parent.value, component.c_str(), &named, AT_SYMLINK_NOFOLLOW) != 0) {
+        if (::fstatat(parent.get(), component.c_str(), &named, AT_SYMLINK_NOFOLLOW) != 0) {
             if (errno != ENOENT) {
                 return std::unexpected(system_error("inspect protected harness directory"));
             }
-            if (::mkdirat(parent.value, component.c_str(), 0700) != 0) {
+            if (::mkdirat(parent.get(), component.c_str(), 0700) != 0) {
                 return std::unexpected(
                     system_error("create exclusive protected harness directory")
                 );
             }
             created = true;
-            if (::fstatat(parent.value, component.c_str(), &named, AT_SYMLINK_NOFOLLOW) != 0) {
+            if (::fstatat(parent.get(), component.c_str(), &named, AT_SYMLINK_NOFOLLOW) != 0) {
                 return std::unexpected(system_error("pin created protected harness directory"));
             }
         }
@@ -92,38 +82,37 @@ ensure_protected_directory(const std::filesystem::path& path, bool private_final
                 std::string{"protected harness directory ownership or mode is unsafe"}
             );
         }
-        owned_fd next{::openat(
-            parent.value,
+        glove::detail::unique_fd next{::openat(
+            parent.get(),
             component.c_str(),
             O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
         )};
         struct stat opened{};
-        if (next.value < 0 || ::fstat(next.value, &opened) != 0 || opened.st_dev != named.st_dev ||
+        if (next.get() < 0 || ::fstat(next.get(), &opened) != 0 || opened.st_dev != named.st_dev ||
             opened.st_ino != named.st_ino || opened.st_uid != named.st_uid ||
             opened.st_gid != named.st_gid || opened.st_mode != named.st_mode) {
             return std::unexpected(std::string{"protected harness directory changed on open"});
         }
         if (created) {
-            if (auto acl = glove::detail::clear_created_descriptor_acl(next.value); !acl) {
+            if (auto acl = glove::detail::clear_created_descriptor_acl(next.get()); !acl) {
                 return acl;
             }
         }
         const auto scope = created || (private_final && walked == path)
                                ? glove::detail::acl_scope::owner_private
                                : glove::detail::acl_scope::integrity;
-        if (auto acl = glove::detail::check_descriptor_acl(next.value, scope); !acl) {
+        if (auto acl = glove::detail::check_descriptor_acl(next.get(), scope); !acl) {
             return acl;
         }
         struct stat rebound{};
-        if (::fstatat(parent.value, component.c_str(), &rebound, AT_SYMLINK_NOFOLLOW) != 0 ||
+        if (::fstatat(parent.get(), component.c_str(), &rebound, AT_SYMLINK_NOFOLLOW) != 0 ||
             rebound.st_dev != opened.st_dev || rebound.st_ino != opened.st_ino ||
             rebound.st_uid != opened.st_uid || rebound.st_gid != opened.st_gid ||
             rebound.st_mode != opened.st_mode) {
             return std::unexpected(std::string{"protected harness directory binding changed"});
         }
-        const int previous = parent.value;
-        parent.value = next.value;
-        next.value = -1;
+        const int previous = parent.release();
+        parent = std::move(next);
         if (::close(previous) != 0) {
             return std::unexpected(system_error("close protected harness ancestor"));
         }
