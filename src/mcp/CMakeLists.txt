@@ -16,3 +16,4 @@ target_include_directories(glove_mcp
     PRIVATE
         $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}>
 )
+glove_enable_glaze_pch(glove_mcp codec.cpp)

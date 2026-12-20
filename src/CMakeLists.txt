@@ -1,3 +1,17 @@
+# Single shared <glaze/json.hpp> precompiled header reused by all Glaze-bearing
+# static libraries via `glove_enable_glaze_pch`. Compiling the PCH once avoids
+# repeating full Glaze header parsing across every module library.
+if(GLOVE_USE_PCH)
+    set(_glove_glaze_pch_anchor "${CMAKE_CURRENT_BINARY_DIR}/glaze_pch_anchor.cpp")
+    file(GENERATE
+        OUTPUT "${_glove_glaze_pch_anchor}"
+        CONTENT "namespace glove::detail {\nvoid glaze_pch_anchor() noexcept;\nvoid glaze_pch_anchor() noexcept {}\n}\n"
+    )
+    add_library(glove_glaze_pch STATIC "${_glove_glaze_pch_anchor}")
+    target_link_libraries(glove_glaze_pch PRIVATE glove_options glaze::glaze)
+    target_precompile_headers(glove_glaze_pch PRIVATE <glaze/json.hpp>)
+endif()
+
 add_subdirectory(term)
 add_subdirectory(mcp)
 add_subdirectory(policy)
