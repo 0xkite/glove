@@ -1,6 +1,8 @@
 #include "glove/container/denial_decision.hpp"
 #include "glove/container/profile.hpp"
 #include "glove/net/credentialed_endpoint.hpp"
+#include "glove/policy/decision.hpp"
+#include "glove/policy/engine.hpp"
 
 #include "src/net/canary_scanner.hpp"
 #include "src/net/egress_connect_parser.hpp"
@@ -12,6 +14,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -371,6 +374,57 @@ auto main() -> int {
             (1.0 / (mean * 1e-9)),
             static_cast<unsigned long long>(checksum)
         );
+    }
+
+    // 7. policy::jsonpath_engine::check batch across allowed, denied, multi-rule,
+    // nested-JSON, escaped-value, and malformed-JSON inputs.
+    {
+        glove::policy::jsonpath_options opts;
+        opts.allow = {
+            "fs.read_file",
+            "fs.write_file",
+            "fs.list_dir",
+            "git.status",
+            "git.diff",
+            "http.fetch",
+            "kv.get",
+            "kv.put",
+            "search.query",
+            "metrics.emit",
+        };
+        opts.deny = {"shell.exec", "proc.kill", "net.raw"};
+        opts.prefix_rules = {
+            {.tool_name = "kv.put", .field = "namespace", .required_prefix = "org/app/"},
+            {.tool_name = "kv.put", .field = "encoding", .required_prefix = "utf-"},
+            {.tool_name = "http.fetch", .field = "url", .required_prefix = "https://api.example/"},
+        };
+        auto engine = glove::policy::make_jsonpath_engine(std::move(opts));
+
+        struct sample_call {
+            std::string_view tool;
+            std::string_view args;
+        };
+
+        constexpr std::array<sample_call, 6> calls{{
+            {"kv.put",
+             R"({"meta":{"namespace":"wrong/","tags":["a","b"]},"namespace":"org/app/cache","encoding":"utf-8","payload":{"k":1,"v":"hello world"}})"},
+            {"kv.put",
+             R"({"namespace":"org/app/item","encoding":"latin-1","nested":{"encoding":"utf-8"}})"},
+            {"http.fetch",
+             R"({"method":"GET","headers":{"accept":"application/json"},"url":"https:\/\/api.example\/v1\/items?limit=10"})"},
+            {"http.fetch", R"({"method":"GET","url":42})"},
+            {"shell.exec", R"({"cmd":"rm -rf /"})"},
+            {"git.status", R"({"porcelain":true})"},
+        }};
+
+        run_bench("policy.jsonpath.check_batch", [&]() -> std::uint64_t {
+            std::uint64_t acc = 0;
+            for (const auto& call : calls) {
+                const auto out = engine->check(call.tool, call.args);
+                acc = (acc * 31U) + (out.verdict == glove::policy::decision::allow ? 1U : 2U);
+            }
+            return acc;
+        });
     }
     return 0;
 }

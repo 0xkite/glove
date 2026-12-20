@@ -283,6 +283,44 @@ auto run() -> int {
     REQUIRE(read_file(preexisting_path).find("post-19") != std::string::npos);
 
     std::filesystem::remove(preexisting_path);
+
+    // RFC 8259 control-character and special-byte escaping round-trips cleanly
+    // through strict Glaze parsing with exact field fidelity.
+    const auto escape_path =
+        std::filesystem::temp_directory_path() / "glove_jsonl_sink_escape_test.jsonl";
+    std::filesystem::remove(escape_path);
+    auto escape_or = glove::audit::make_jsonl_sink(escape_path);
+    REQUIRE(escape_or.has_value());
+    std::string tricky_error = "quote:\" slash:\\ nl:\n cr:\r tab:\t bs:\b ff:\f ctrl:";
+    tricky_error.push_back('\x00');
+    tricky_error.push_back('\x01');
+    tricky_error.push_back('\x1f');
+    glove::audit::event escaped_event{
+        .what = glove::audit::action::control,
+        .tool_name = "tool\"with\\quotes",
+        .arguments_json = R"({"k":"v\n"})",
+        .status = glove::mcp::tool_call_status::execution_error,
+        .error_message = tricky_error,
+        .at = std::chrono::system_clock::time_point{std::chrono::microseconds{123456}},
+        .latency = std::chrono::nanoseconds{-7},
+    };
+    REQUIRE(escape_or.value()->record(escaped_event).has_value());
+    const auto escaped_contents = read_file(escape_path);
+    REQUIRE(require_complete_jsonl_records(escaped_contents) == 0);
+    {
+        const std::string line = escaped_contents.substr(0, escaped_contents.size() - 1U);
+        wire_event parsed;
+        constexpr glz::opts strict{.error_on_unknown_keys = true};
+        REQUIRE(!glz::read<strict>(parsed, line));
+        REQUIRE(parsed.action == "control");
+        REQUIRE(parsed.tool == escaped_event.tool_name);
+        REQUIRE(parsed.arguments == escaped_event.arguments_json);
+        REQUIRE(parsed.status == "execution_error");
+        REQUIRE(parsed.error == tricky_error);
+        REQUIRE(parsed.timestamp_ns == 123456000);
+        REQUIRE(parsed.latency_ns == -7);
+    }
+    std::filesystem::remove(escape_path);
     return 0;
 }
 

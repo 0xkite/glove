@@ -10,9 +10,6 @@ target_link_libraries(glove_policy
         glove_options
         glove::mcp
 )
-# glaze drives the JSON parsing in jsonpath_engine. PRIVATE — public
-# headers stay glaze-free.
-target_link_libraries(glove_policy PRIVATE glaze::glaze)
 target_include_directories(glove_policy
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include>

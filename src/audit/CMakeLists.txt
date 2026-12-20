@@ -10,7 +10,6 @@ target_link_libraries(glove_audit
         glove_options
         glove::mcp
 )
-target_link_libraries(glove_audit PRIVATE glaze::glaze)
 target_include_directories(glove_audit
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include>
