@@ -52,7 +52,7 @@ namespace glove::control::apple_detail {
 
 struct image_inspection_wire {
     std::string digest;
-    std::map<std::string, std::string> labels;
+    std::map<std::string, std::string, std::less<>> labels;
 };
 
 struct instance_image_wire {
@@ -62,7 +62,7 @@ struct instance_image_wire {
 struct instance_inspection_wire {
     std::string name;
     instance_image_wire image;
-    std::map<std::string, std::string> labels;
+    std::map<std::string, std::string, std::less<>> labels;
 };
 
 namespace {
@@ -304,11 +304,11 @@ private:
 };
 
 [[nodiscard]] auto exact_label(
-    const std::map<std::string, std::string>& labels,
+    const std::map<std::string, std::string, std::less<>>& labels,
     std::string_view key,
     std::string_view expected
 ) -> bool {
-    const auto found = labels.find(std::string{key});
+    const auto found = labels.find(key);
     return found != labels.end() && found->second == expected;
 }
 

@@ -50,13 +50,13 @@ auto same_observation_replay_context(
 auto current_observation_item_locked(
     const session_registry::implementation& state, std::string_view key
 ) -> session_registry_result<observation_intent_item> {
-    const auto enqueued = state.observation_intents.find(std::string{key});
+    const auto enqueued = state.observation_intents.find(key);
     if (enqueued == state.observation_intents.end()) {
         return std::unexpected(
             failure(session_registry_error_code::not_found, "observation intent was not found")
         );
     }
-    const auto disposition = state.observation_dispositions.find(std::string{key});
+    const auto disposition = state.observation_dispositions.find(key);
     const auto& current = disposition == state.observation_dispositions.end()
                               ? state.records[enqueued->second]
                               : state.records[disposition->second];
@@ -419,7 +419,7 @@ auto session_registry::resolve_start_inputs(
         if (state_->poisoned || !verify_identity(*state_)) {
             return std::unexpected(storage_failure("session registry is poisoned"));
         }
-        const auto existing = state_->sessions.find(std::string{session_id});
+        const auto existing = state_->sessions.find(session_id);
         if (existing == state_->sessions.end()) {
             return std::unexpected(
                 failure(session_registry_error_code::not_found, "session was not found")
@@ -508,7 +508,7 @@ auto session_registry::resolve_start_inputs(
     if (state_->poisoned || !verify_identity(*state_)) {
         return std::unexpected(storage_failure("session registry is poisoned"));
     }
-    const auto existing = state_->sessions.find(std::string{session_id});
+    const auto existing = state_->sessions.find(session_id);
     if (existing == state_->sessions.end()) {
         return std::unexpected(
             failure(session_registry_error_code::not_found, "session was not found")
@@ -688,7 +688,7 @@ auto session_registry::status(std::string_view session_id) const
     if (state_->poisoned || !verify_identity(*state_)) {
         return std::unexpected(storage_failure("session registry is poisoned"));
     }
-    const auto existing = state_->sessions.find(std::string{session_id});
+    const auto existing = state_->sessions.find(session_id);
     if (existing == state_->sessions.end()) {
         return std::unexpected(
             failure(session_registry_error_code::not_found, "session was not found")
@@ -708,7 +708,7 @@ auto session_registry::starting_status(std::string_view session_id) const
     if (state_->poisoned || !verify_identity(*state_)) {
         return std::unexpected(storage_failure("session registry is poisoned"));
     }
-    const auto existing = state_->sessions.find(std::string{session_id});
+    const auto existing = state_->sessions.find(session_id);
     if (existing == state_->sessions.end()) {
         return std::unexpected(
             failure(session_registry_error_code::not_found, "session was not found")
@@ -875,7 +875,7 @@ auto session_registry::running_status(std::string_view session_id) const
     if (state_->poisoned || !verify_identity(*state_)) {
         return std::unexpected(storage_failure("session registry is poisoned"));
     }
-    const auto existing = state_->sessions.find(std::string{session_id});
+    const auto existing = state_->sessions.find(session_id);
     if (existing == state_->sessions.end()) {
         return std::unexpected(
             failure(session_registry_error_code::not_found, "session was not found")
@@ -1024,7 +1024,7 @@ auto session_registry::stopping_status(std::string_view session_id) const
     if (state_->poisoned || !verify_identity(*state_)) {
         return std::unexpected(storage_failure("session registry is poisoned"));
     }
-    const auto existing = state_->sessions.find(std::string{session_id});
+    const auto existing = state_->sessions.find(session_id);
     if (existing == state_->sessions.end()) {
         return std::unexpected(
             failure(session_registry_error_code::not_found, "session was not found")
@@ -1203,7 +1203,7 @@ auto session_registry::exited_status(std::string_view session_id) const
     if (state_->poisoned || !verify_identity(*state_)) {
         return std::unexpected(storage_failure("session registry is poisoned"));
     }
-    const auto existing = state_->sessions.find(std::string{session_id});
+    const auto existing = state_->sessions.find(session_id);
     if (existing == state_->sessions.end()) {
         return std::unexpected(
             failure(session_registry_error_code::not_found, "session was not found")
@@ -1500,7 +1500,7 @@ auto session_registry::failed_status(std::string_view session_id) const
     if (state_->poisoned || !verify_identity(*state_)) {
         return std::unexpected(storage_failure("session registry is poisoned"));
     }
-    const auto existing = state_->sessions.find(std::string{session_id});
+    const auto existing = state_->sessions.find(session_id);
     if (existing == state_->sessions.end()) {
         return std::unexpected(
             failure(session_registry_error_code::not_found, "session was not found")
@@ -1542,7 +1542,7 @@ auto session_registry::mark_managed_starting(
     if (state_->poisoned || !verify_identity(*state_)) {
         return std::unexpected(storage_failure("session registry is poisoned"));
     }
-    if (const auto replay = state_->requests.find(std::string{idempotency_key});
+    if (const auto replay = state_->requests.find(idempotency_key);
         replay != state_->requests.end()) {
         const auto& record = state_->records[replay->second];
         if (record.operation != "mark_managed_starting" ||
@@ -1677,7 +1677,7 @@ auto session_registry::mark_managed_running(
     if (state_->poisoned || !verify_identity(*state_)) {
         return std::unexpected(storage_failure("session registry is poisoned"));
     }
-    if (const auto replay = state_->requests.find(std::string{idempotency_key});
+    if (const auto replay = state_->requests.find(idempotency_key);
         replay != state_->requests.end()) {
         const auto& record = state_->records[replay->second];
         if (record.operation != "mark_managed_running" || record.session_id != running.session_id ||
@@ -1768,7 +1768,7 @@ auto session_registry::mark_managed_stopping(
     if (state_->poisoned || !verify_identity(*state_)) {
         return std::unexpected(storage_failure("session registry is poisoned"));
     }
-    if (const auto replay = state_->requests.find(std::string{idempotency_key});
+    if (const auto replay = state_->requests.find(idempotency_key);
         replay != state_->requests.end()) {
         const auto& record = state_->records[replay->second];
         if (record.operation != "mark_managed_stopping" ||
@@ -1865,7 +1865,7 @@ auto session_registry::mark_managed_exited(
     if (state_->poisoned || !verify_identity(*state_)) {
         return std::unexpected(storage_failure("session registry is poisoned"));
     }
-    if (const auto replay = state_->requests.find(std::string{idempotency_key});
+    if (const auto replay = state_->requests.find(idempotency_key);
         replay != state_->requests.end()) {
         const auto& record = state_->records[replay->second];
         if (record.operation != "mark_managed_exited" || record.session_id != terminal.session_id ||
@@ -1955,7 +1955,7 @@ auto session_registry::mark_managed_failed(
     if (state_->poisoned || !verify_identity(*state_)) {
         return std::unexpected(storage_failure("session registry is poisoned"));
     }
-    if (const auto replay = state_->requests.find(std::string{idempotency_key});
+    if (const auto replay = state_->requests.find(idempotency_key);
         replay != state_->requests.end()) {
         const auto& record = state_->records[replay->second];
         if (record.operation != "mark_managed_failed" ||
@@ -2030,7 +2030,7 @@ auto session_registry::managed_lifecycle_status(std::string_view session_id) con
     if (state_->poisoned || !verify_identity(*state_)) {
         return std::unexpected(storage_failure("session registry is poisoned"));
     }
-    const auto existing = state_->sessions.find(std::string{session_id});
+    const auto existing = state_->sessions.find(session_id);
     if (existing == state_->sessions.end()) {
         return std::unexpected(
             failure(session_registry_error_code::not_found, "session was not found")
@@ -2112,7 +2112,7 @@ auto session_registry::canonical_plan(std::string_view session_id) const
     if (state_->poisoned || !verify_identity(*state_)) {
         return std::unexpected(storage_failure("session registry is poisoned"));
     }
-    const auto existing = state_->sessions.find(std::string{session_id});
+    const auto existing = state_->sessions.find(session_id);
     if (existing == state_->sessions.end()) {
         return std::unexpected(
             failure(session_registry_error_code::not_found, "session was not found")

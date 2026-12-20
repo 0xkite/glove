@@ -2,6 +2,7 @@
 
 #include "glove/control/guest_channel.hpp"
 #include "glove/control/session_registry.hpp"
+#include "glove/detail/transparent_string_map.hpp"
 
 #include "channel_identifier_grammar.hpp"
 #include "session_registry_wire.hpp"
@@ -128,11 +129,12 @@ struct session_registry::implementation {
     registry_identity identity;
     bool poisoned = false;
     std::vector<wire::persisted_session> records;
-    std::unordered_map<std::string, std::size_t> sessions;
-    std::unordered_map<std::string, std::size_t> requests;
-    std::unordered_map<std::string, std::size_t> observation_intents;
-    std::unordered_map<std::string, std::size_t> observation_dispositions;
-    std::unordered_map<std::string, quarantined_observation_state> quarantined_observation_intents;
+    glove::detail::transparent_string_map<std::size_t> sessions;
+    glove::detail::transparent_string_map<std::size_t> requests;
+    glove::detail::transparent_string_map<std::size_t> observation_intents;
+    glove::detail::transparent_string_map<std::size_t> observation_dispositions;
+    glove::detail::transparent_string_map<quarantined_observation_state>
+        quarantined_observation_intents;
     mutable std::mutex mutex;
 };
 

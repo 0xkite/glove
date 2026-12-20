@@ -67,7 +67,7 @@ void read_document(std::string_view text, usage_tokens& out) {
         return;
     }
     glz::generic parsed;
-    if (glz::read_json(parsed, std::string{text})) {
+    if (glz::read_json(parsed, text)) {
         return;
     }
     visit(parsed, out, 0);

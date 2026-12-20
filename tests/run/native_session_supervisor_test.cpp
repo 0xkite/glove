@@ -989,6 +989,34 @@ auto listener_recovery(const fs::path& root) -> int {
     return 0;
 }
 
+auto reentrant_log_callback_does_not_deadlock(const fs::path& root) -> int {
+    supervisor_fixture f{root / "reentrant-log"};
+    REQUIRE(f.prepare());
+    native_session_supervisor* raw = nullptr;
+    std::size_t log_calls = 0;
+    auto options = f.options();
+    options.log = [&](std::string_view) {
+        ++log_calls;
+        if (raw != nullptr) {
+            // Re-acquiring the supervisor's mutex from inside options.log
+            // deadlocks immediately if any log call executes under lock.
+            (void)raw->snapshot();
+        }
+    };
+    auto created = native_session_supervisor::create(std::move(options), f.harness);
+    REQUIRE_CREATED(created);
+    raw = created->get();
+    auto& supervisor = **created;
+    running_supervisor runner{supervisor};
+    supervisor.inject_journal_fault("intent");
+    auto start = control(supervisor, session_operation::start, 0);
+    REQUIRE(start && start->code == result_code::capacity);
+    REQUIRE(log_calls > 0);
+    REQUIRE(control(supervisor, session_operation::shutdown, 0)->code == result_code::ok);
+    REQUIRE(runner.join());
+    return 0;
+}
+
 } // namespace
 
 auto main() -> int {
@@ -1005,5 +1033,6 @@ auto main() -> int {
     REQUIRE(exhausted_journal_stop(root.path) == 0);
     REQUIRE(corrupted_checkpoint_and_unknown_ownership(root.path) == 0);
     REQUIRE(listener_recovery(root.path) == 0);
+    REQUIRE(reentrant_log_callback_does_not_deadlock(root.path) == 0);
     return 0;
 }

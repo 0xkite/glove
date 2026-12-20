@@ -172,8 +172,8 @@ auto parse_gbdt_tree(const glz::generic& tree_val, std::size_t n_features)
     }
 
     std::vector<std::size_t> depths(n_nodes, 0U);
-    std::vector<bool> reachable(n_nodes, false);
-    reachable[0] = true;
+    std::vector<std::uint8_t> reachable(n_nodes, 0U);
+    reachable[0] = 1U;
     for (std::size_t i = 0; i < n_nodes; ++i) {
         const auto& node = tree.nodes[i];
         if (node.is_leaf()) {
@@ -188,13 +188,13 @@ auto parse_gbdt_tree(const glz::generic& tree_val, std::size_t n_features)
         if (node.left <= i || node.left >= n_nodes || node.right <= i || node.right >= n_nodes) {
             return std::unexpected("gbdt node child index violates acyclic DAG invariant");
         }
-        if (reachable[i]) {
+        if (reachable[i] != 0U) {
             const std::size_t next_depth = depths[i] + 1U;
             if (next_depth > max_decision_model_tree_depth) {
                 return std::unexpected("gbdt tree exceeds max depth");
             }
-            reachable[node.left] = true;
-            reachable[node.right] = true;
+            reachable[node.left] = 1U;
+            reachable[node.right] = 1U;
             depths[node.left] = std::max(depths[node.left], next_depth);
             depths[node.right] = std::max(depths[node.right], next_depth);
         }
@@ -605,7 +605,7 @@ auto load_decision_model_v1(std::string_view json_text, std::string_view pinned_
         return std::unexpected("decision model artifact exceeds 512 KiB limit");
     }
     glz::generic root;
-    if (const auto err = glz::read_json(root, std::string{json_text}); err || !root.is_object()) {
+    if (const auto err = glz::read_json(root, json_text); err || !root.is_object()) {
         return std::unexpected("decision model artifact is not a valid JSON object");
     }
     const auto& obj = root.get<json_object>();

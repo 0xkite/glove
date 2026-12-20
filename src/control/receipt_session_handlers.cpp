@@ -413,7 +413,7 @@ auto handle_set_observation_intent_disposition(
         );
     }
     const std::scoped_lock lock{state.session_mutation_mutex};
-    if (const auto existing = state.session_mutation_records.find(std::string{idempotency_key});
+    if (const auto existing = state.session_mutation_records.find(idempotency_key);
         existing != state.session_mutation_records.end()) {
         if (existing->second.method != "set_observation_intent_disposition" ||
             existing->second.payload_digest != *payload_digest) {
@@ -707,7 +707,7 @@ auto handle_idempotent_session_mutation(
         );
     }
     const std::scoped_lock lock{state.session_mutation_mutex};
-    if (const auto existing = state.session_mutation_records.find(std::string{idempotency_key});
+    if (const auto existing = state.session_mutation_records.find(idempotency_key);
         existing != state.session_mutation_records.end()) {
         if (existing->second.method != method ||
             existing->second.payload_digest != *payload_digest) {
