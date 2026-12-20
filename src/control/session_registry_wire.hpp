@@ -2,8 +2,6 @@
 
 #include "glove/control/session_registry.hpp"
 
-#include <glaze/json.hpp>
-
 #include <cstdint>
 #include <expected>
 #include <optional>
@@ -15,7 +13,6 @@
 namespace glove::control::wire {
 
 inline constexpr std::uint64_t max_record_payload_bytes = std::uint64_t{1024} * 1024U;
-inline constexpr glz::opts strict_read_options{.error_on_unknown_keys = true};
 
 // Wire representation of a persisted session registry record. This must stay
 // byte-for-byte stable with the on-disk registry format.
@@ -172,5 +169,7 @@ auto state_from_wire(std::string_view state) -> std::optional<session_state>;
 auto encode_record(const persisted_session& record)
     -> std::expected<std::vector<unsigned char>, std::string>;
 auto decode_record(std::string_view payload) -> std::expected<persisted_session, std::string>;
+auto decode_plan_runtime_header(std::string_view canonical_plan_json)
+    -> std::optional<plan_runtime_header>;
 
 } // namespace glove::control::wire

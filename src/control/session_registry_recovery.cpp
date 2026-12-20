@@ -129,15 +129,14 @@ auto accept_recovered_record(
         }
         if (enqueue_intent) {
             auto request_digest = hash_observation_intent_request(body, context);
-            wire::plan_runtime_header runtime;
-            const auto runtime_error =
-                glz::read<partial_read_options>(runtime, current_session.canonical_plan_json);
+            const auto runtime =
+                wire::decode_plan_runtime_header(current_session.canonical_plan_json);
             if (!request_digest || *request_digest != record.request_digest ||
                 record.idempotency_key != "intent-enqueue:" + record.request_digest ||
                 state.observation_intents.contains(observation_key) ||
                 state.quarantined_observation_intents.contains(observation_key) ||
-                current_session.state != "running" || runtime_error ||
-                runtime.runtime_id != record.observation_intent->runtime_id ||
+                current_session.state != "running" || !runtime ||
+                runtime->runtime_id != record.observation_intent->runtime_id ||
                 record.observation_intent->profile_digest !=
                     current_session.launch_profile_digest ||
                 record.observation_intent->issued_at_ms < current_session.running_at_ms) {

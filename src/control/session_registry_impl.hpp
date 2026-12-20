@@ -9,7 +9,6 @@
 #include "session_registry_wire.hpp"
 
 #include <fcntl.h>
-#include <glaze/json.hpp>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -45,7 +44,6 @@ constexpr std::uint64_t min_registry_bytes = 1'024U;
 constexpr std::size_t max_records = 10'000U;
 constexpr std::size_t max_identifier_bytes = 128U;
 constexpr std::uint64_t max_start_authorization_ttl_ms = 120'000U;
-constexpr glz::opts partial_read_options{.error_on_unknown_keys = false};
 
 using glove::detail::unique_fd;
 
@@ -257,9 +255,8 @@ inline auto observation_item_from_wire(const wire::persisted_session& record)
 }
 
 inline auto refinement_plan(std::string_view canonical_plan_json) -> bool {
-    wire::plan_runtime_header header;
-    return !glz::read<partial_read_options>(header, canonical_plan_json) &&
-           header.runtime_template_id == container::refinement_runtime_template_id;
+    const auto header = wire::decode_plan_runtime_header(canonical_plan_json);
+    return header && header->runtime_template_id == container::refinement_runtime_template_id;
 }
 
 inline auto valid_boot_id(std::string_view value) noexcept -> bool {
