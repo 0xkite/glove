@@ -2,7 +2,7 @@
 
 #include "glove/control/session_registry.hpp"
 
-#include <glaze/glaze.hpp>
+#include <glaze/json.hpp>
 
 #include <cstdint>
 #include <expected>

@@ -2,7 +2,7 @@
 
 #include "glove/container/digest.hpp"
 
-#include <glaze/glaze.hpp>
+#include <glaze/json.hpp>
 
 #include <algorithm>
 #include <array>

@@ -7,7 +7,7 @@
 #include "../container/receipt_json.hpp"
 
 #include <fcntl.h>
-#include <glaze/glaze.hpp>
+#include <glaze/json.hpp>
 #include <sys/stat.h>
 #include <unistd.h>
 

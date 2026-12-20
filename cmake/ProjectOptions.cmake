@@ -27,6 +27,17 @@ option(GLOVE_BUILD_FUZZERS
     "Build sanitizer-backed libFuzzer targets"
     OFF
 )
+option(GLOVE_USE_PCH
+    "Use precompiled headers for private Glaze JSON translation units"
+    ON
+)
+set(GLOVE_FAST_LINKER "AUTO" CACHE STRING
+    "Fast ELF linker on Linux: AUTO|OFF|mold|lld")
+set_property(CACHE GLOVE_FAST_LINKER PROPERTY STRINGS AUTO OFF mold lld)
+option(GLOVE_SPLIT_DWARF
+    "Emit DWARF split debug info (-gsplit-dwarf) on Linux Debug/RelWithDebInfo builds"
+    OFF
+)
 
 set(GLOVE_SANITIZER "none" CACHE STRING
     "Sanitizer to enable: none|address|address+undefined|thread|memory")

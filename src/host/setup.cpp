@@ -4,7 +4,7 @@
 #include "glove/host/runtime_policy.hpp"
 
 #include <fcntl.h>
-#include <glaze/glaze.hpp>
+#include <glaze/json.hpp>
 #include <spawn.h>
 #include <sys/stat.h>
 #include <sys/wait.h>

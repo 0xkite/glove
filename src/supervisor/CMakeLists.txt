@@ -33,3 +33,20 @@ target_include_directories(glove_supervisor
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include>
 )
+
+set(_glove_supervisor_glaze_sources
+    change_apply_authorization.cpp
+    change_apply_journal.cpp
+    change_apply_receipt.cpp
+    change_apply_trust_policy.cpp
+    change_manifest.cpp
+    codex_runtime_adapter.cpp
+    harness_adoption.cpp
+    path_exposure_journal.cpp
+    path_exposure_policy.cpp
+    session_plan.cpp
+)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND _glove_supervisor_glaze_sources linux/ephemeral_copy.cpp)
+endif()
+glove_enable_glaze_pch(glove_supervisor ${_glove_supervisor_glaze_sources})

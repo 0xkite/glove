@@ -1,7 +1,7 @@
 #include "glove/policy/decision.hpp"
 #include "glove/policy/engine.hpp"
 
-#include <glaze/glaze.hpp>
+#include <glaze/json.hpp>
 
 #include <algorithm>
 #include <expected>

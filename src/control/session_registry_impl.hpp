@@ -7,7 +7,7 @@
 #include "session_registry_wire.hpp"
 
 #include <fcntl.h>
-#include <glaze/glaze.hpp>
+#include <glaze/json.hpp>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>

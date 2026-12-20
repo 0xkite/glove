@@ -1,6 +1,6 @@
 #include "glove/reflect/json_codec.hpp"
 
-#include <glaze/glaze.hpp>
+#include <glaze/json.hpp>
 
 #include <cmath>
 #include <cstdint>

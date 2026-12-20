@@ -65,3 +65,16 @@ target_include_directories(glove_run
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include>
 )
+glove_enable_glaze_pch(glove_run
+    claude_history.cpp
+    launch_profile_text.cpp
+    native_management_client.cpp
+    native_management_transport.cpp
+    native_session_checkpoints.cpp
+    native_session_store.cpp
+    pi_guest_config.cpp
+    pi_host_config.cpp
+    pi_provider_share.cpp
+    pi_runtime.cpp
+    pi_selection.cpp
+)

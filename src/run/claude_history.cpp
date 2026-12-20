@@ -3,7 +3,7 @@
 #include "json_shape.hpp"
 #include "native_harness_adapter.hpp"
 
-#include <glaze/glaze.hpp>
+#include <glaze/json.hpp>
 
 #include <map>
 #include <optional>

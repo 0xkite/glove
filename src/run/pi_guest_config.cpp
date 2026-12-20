@@ -1,6 +1,6 @@
 #include "pi_guest_config.hpp"
 
-#include <glaze/glaze.hpp>
+#include <glaze/json.hpp>
 
 #include <algorithm>
 #include <cstddef>

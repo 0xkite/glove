@@ -1,6 +1,6 @@
 #include "glove/run/pi_selection.hpp"
 
-#include <glaze/glaze.hpp>
+#include <glaze/json.hpp>
 
 #include <algorithm>
 #include <array>

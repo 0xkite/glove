@@ -6,7 +6,7 @@
 #    include "glove/control/local_service_proxy.hpp"
 #endif
 
-#include <glaze/glaze.hpp>
+#include <glaze/json.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -556,4 +556,20 @@ auto handle_frame(
 }
 
 } // namespace receipt_handlers
+
+namespace wire {
+
+auto decode_rpc_request(std::string_view input) -> std::expected<rpc_request, std::string> {
+    return receipt_handlers::decode_strict<rpc_request>(input);
+}
+
+auto decode_rpc_params(std::string_view input) -> std::expected<rpc_params, std::string> {
+    return receipt_handlers::decode_strict<rpc_params>(input);
+}
+
+auto encode_rpc_response(const rpc_response& response) -> std::expected<std::string, std::string> {
+    return receipt_handlers::encode_json(response);
+}
+
+} // namespace wire
 } // namespace glove::control

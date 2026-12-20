@@ -2,7 +2,7 @@
 
 #include "glove/run/pi_host_config.hpp"
 
-#include <glaze/glaze.hpp>
+#include <glaze/json.hpp>
 
 #include <algorithm>
 #include <array>
