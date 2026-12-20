@@ -18,6 +18,7 @@ add_library(glove_supervisor STATIC
     sage_bundle_projection.cpp
     session_plan.cpp
     session_plan_launch.cpp
+    session_plan_policy.cpp
 )
 add_library(glove::supervisor ALIAS glove_supervisor)
 
@@ -46,6 +47,7 @@ set(_glove_supervisor_glaze_sources
     path_exposure_journal.cpp
     path_exposure_policy.cpp
     session_plan.cpp
+    session_plan_policy.cpp
 )
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     list(APPEND _glove_supervisor_glaze_sources linux/ephemeral_copy.cpp)

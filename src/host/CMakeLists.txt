@@ -10,7 +10,9 @@ add_library(glove_host STATIC
     operator_experience.cpp
     onboarding_plan.cpp
     pi_runtime.cpp
+    policy_store.cpp
     remote_backend.cpp
+    runtime_harness_staging.cpp
     runtime_policy.cpp
     runtime_snapshot.cpp
     snapshot_copy.cpp
