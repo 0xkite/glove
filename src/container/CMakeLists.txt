@@ -61,8 +61,9 @@ if(APPLE)
         if(NOT EXISTS "${glove_sanitizer_runtime}")
             message(FATAL_ERROR "Sanitizer runtime not found: ${glove_sanitizer_runtime}")
         endif()
-        target_compile_definitions(glove_container
-            PRIVATE GLOVE_SANITIZER_RUNTIME_PATH="${glove_sanitizer_runtime}"
+        set_source_files_properties(macos/sandbox_spawner.cpp
+            PROPERTIES
+                COMPILE_DEFINITIONS "GLOVE_SANITIZER_RUNTIME_PATH=\"${glove_sanitizer_runtime}\""
         )
     endif()
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")

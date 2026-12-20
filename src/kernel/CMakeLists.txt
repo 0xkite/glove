@@ -20,3 +20,7 @@ target_include_directories(glove_kernel_lib
     PRIVATE
         $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}>
 )
+glove_enable_glaze_pch(glove_kernel_lib
+    server.cpp
+    reflect_json_codec.cpp
+)

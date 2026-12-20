@@ -59,7 +59,9 @@ endfunction()
 # Precompiles <glaze/json.hpp> for the listed Glaze-consuming translation units
 # in <target> while marking all other translation units in <target> with
 # SKIP_PRECOMPILE_HEADERS so non-Glaze sources incur neither PCH load overhead
-# nor hidden header coupling.
+# nor hidden header coupling. When the shared `glove_glaze_pch` anchor target
+# exists, all static libraries reuse its single compiled PCH instead of
+# rebuilding `<glaze/json.hpp>` once per library.
 function(glove_enable_glaze_pch target)
     if(NOT GLOVE_USE_PCH)
         return()
@@ -69,7 +71,11 @@ function(glove_enable_glaze_pch target)
         return()
     endif()
 
-    target_precompile_headers(${target} PRIVATE <glaze/json.hpp>)
+    if(TARGET glove_glaze_pch)
+        target_precompile_headers(${target} REUSE_FROM glove_glaze_pch)
+    else()
+        target_precompile_headers(${target} PRIVATE <glaze/json.hpp>)
+    endif()
 
     get_target_property(_all_sources ${target} SOURCES)
     foreach(_src IN LISTS _all_sources)
