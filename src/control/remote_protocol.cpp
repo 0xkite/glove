@@ -3,7 +3,7 @@
 #include "receipt_wire.hpp"
 
 #include <arpa/inet.h>
-#include <glaze/glaze.hpp>
+#include <glaze/json.hpp>
 #include <poll.h>
 #include <unistd.h>
 

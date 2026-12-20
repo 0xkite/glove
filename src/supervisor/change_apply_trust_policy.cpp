@@ -1,7 +1,7 @@
 #include "glove/supervisor/change_apply_trust_policy.hpp"
 
 #include <fcntl.h>
-#include <glaze/glaze.hpp>
+#include <glaze/json.hpp>
 #include <sys/stat.h>
 #include <unistd.h>
 

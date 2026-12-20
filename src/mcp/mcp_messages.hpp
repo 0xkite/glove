@@ -1,6 +1,6 @@
 #pragma once
 
-#include <glaze/glaze.hpp>
+#include <glaze/json/raw_string.hpp>
 
 #include <optional>
 #include <string>

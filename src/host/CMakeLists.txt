@@ -6,10 +6,9 @@ add_library(glove_host STATIC
     daemon.cpp
     dependency_command.cpp
     doctor.cpp
-    doctor_wire.cpp
+    host_wire.cpp
     operator_experience.cpp
     onboarding_plan.cpp
-    policy_wire.cpp
     pi_runtime.cpp
     remote_backend.cpp
     runtime_policy.cpp
@@ -27,4 +26,12 @@ target_link_libraries(glove_host
 target_include_directories(glove_host
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include>
+)
+glove_enable_glaze_pch(glove_host
+    cli.cpp
+    config.cpp
+    control_client.cpp
+    host_wire.cpp
+    runtime_policy.cpp
+    setup.cpp
 )

@@ -1,6 +1,6 @@
 #include "sandbox_denial_log.hpp"
 
-#include <glaze/glaze.hpp>
+#include <glaze/json.hpp>
 
 #include <algorithm>
 #include <chrono>

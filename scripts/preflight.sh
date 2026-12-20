@@ -300,7 +300,7 @@ else
         # Benchmarks are opt-in for ordinary builds, but their source remains
         # part of the style gate and must appear in the compilation database.
         cmake --preset dev -B "${BUILD_ROOT}/dev" \
-            -DGLOVE_BUILD_BENCHMARKS=ON -DGLOVE_BUILD_FUZZERS=OFF >/dev/null
+            -DGLOVE_BUILD_BENCHMARKS=ON -DGLOVE_BUILD_FUZZERS=OFF -DGLOVE_USE_PCH=OFF >/dev/null
         # Ninja's C++ dependency scanner writes module-map response files that
         # appear in compile_commands.json. A fresh checkout must build once
         # before clang-tidy can consume those generated arguments.

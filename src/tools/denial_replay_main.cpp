@@ -24,7 +24,7 @@
 #include "glove/container/denial_decision.hpp"
 #include "glove/container/denial_trace.hpp"
 
-#include <glaze/glaze.hpp>
+#include <glaze/json.hpp>
 
 #include <algorithm>
 #include <chrono>

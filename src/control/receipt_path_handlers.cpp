@@ -3,7 +3,7 @@
 #include "receipt_audit_wire.hpp"
 #include "receipt_handlers.hpp"
 
-#include <glaze/glaze.hpp>
+#include <glaze/json.hpp>
 
 #include <algorithm>
 #include <cstddef>

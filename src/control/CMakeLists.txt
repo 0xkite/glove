@@ -7,7 +7,6 @@ add_library(glove_control STATIC
     receipt_handlers.cpp
     receipt_path_handlers.cpp
     receipt_session_handlers.cpp
-    receipt_wire.cpp
     remote_protocol.cpp
     remote_session_runtime.cpp
     remote_validation.cpp
@@ -57,3 +56,20 @@ target_include_directories(glove_control
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include>
 )
+
+set(_glove_control_glaze_sources
+    observation_intent_unix_server.cpp
+    receipt_handlers.cpp
+    receipt_path_handlers.cpp
+    receipt_session_handlers.cpp
+    remote_protocol.cpp
+    remote_validation.cpp
+    session_registry.cpp
+    session_registry_recovery.cpp
+    session_registry_replay.cpp
+    session_registry_wire.cpp
+)
+if(APPLE)
+    list(APPEND _glove_control_glaze_sources apple_container_session_runtime.cpp)
+endif()
+glove_enable_glaze_pch(glove_control ${_glove_control_glaze_sources})

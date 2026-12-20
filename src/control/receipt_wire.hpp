@@ -3,7 +3,7 @@
 #include "glove/container/receipt_chain.hpp"
 #include "glove/control/session_registry.hpp"
 
-#include <glaze/glaze.hpp>
+#include <glaze/json/raw_string.hpp>
 
 #include <cstddef>
 #include <cstdint>

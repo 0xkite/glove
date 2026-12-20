@@ -12,7 +12,7 @@
 #include "doctor_wire.hpp"
 #include "policy_wire.hpp"
 
-#include <glaze/glaze.hpp>
+#include <glaze/json.hpp>
 
 #include <algorithm>
 #include <charconv>

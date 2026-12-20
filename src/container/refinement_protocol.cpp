@@ -5,7 +5,7 @@
 #include "receipt_json.hpp"
 #include "sha256.hpp"
 
-#include <glaze/glaze.hpp>
+#include <glaze/json.hpp>
 
 #include <algorithm>
 #include <array>

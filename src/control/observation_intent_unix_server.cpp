@@ -11,7 +11,7 @@
 #include "channel_identifier_grammar.hpp"
 
 #include <fcntl.h>
-#include <glaze/glaze.hpp>
+#include <glaze/json.hpp>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>

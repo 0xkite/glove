@@ -5,7 +5,7 @@
 #include "src/mcp/jsonrpc.hpp"
 #include "src/mcp/mcp_messages.hpp"
 
-#include <glaze/glaze.hpp>
+#include <glaze/json.hpp>
 
 #include <cstdint>
 #include <expected>

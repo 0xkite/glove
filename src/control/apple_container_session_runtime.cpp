@@ -13,7 +13,7 @@
 #include "apple_worker_start.hpp"
 
 #include <fcntl.h>
-#include <glaze/glaze.hpp>
+#include <glaze/json.hpp>
 #include <poll.h>
 #include <signal.h>
 #include <sys/file.h>

@@ -84,6 +84,15 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     message(STATUS "  libseccomp           : ${LIBSECCOMP_VERSION}")
 endif()
 
+glove_enable_glaze_pch(glove_container
+    decision_model_v1.cpp
+    denial_decision.cpp
+    denial_trace.cpp
+    receipt_journal.cpp
+    refinement_protocol.cpp
+    sandbox_denial_log.cpp
+)
+
 # The synthetic agent is its own executable, used by container tests as a
 # trivial agent that reads MCP frames from stdin and writes responses to
 # stdout. The platform spawner contains it; direct macOS test launches retain
