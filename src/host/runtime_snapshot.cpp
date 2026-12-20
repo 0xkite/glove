@@ -682,40 +682,30 @@ auto protect_snapshot_tree(const std::filesystem::path& payload_root) -> result<
             (named.st_mode & (S_ISUID | S_ISGID | S_ISVTX | S_IRWXG | S_IRWXO)) != 0) {
             return std::unexpected(std::string{"unsafe staged snapshot entry before sealing"});
         }
-        struct owned_fd {
-            int value;
-            explicit owned_fd(int fd) : value{fd} {}
-            owned_fd(const owned_fd&) = delete;
-            auto operator=(const owned_fd&) -> owned_fd& = delete;
-            ~owned_fd() {
-                if (value >= 0) {
-                    (void)::close(value);
-                }
-            }
-        } fd{::open(
+        glove::detail::unique_fd fd{::open(
             entry.c_str(),
             O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC |
                 (S_ISDIR(named.st_mode) ? O_DIRECTORY : 0)
         )};
         struct stat opened{};
-        if (fd.value < 0 || ::fstat(fd.value, &opened) != 0 || named.st_dev != opened.st_dev ||
+        if (fd.get() < 0 || ::fstat(fd.get(), &opened) != 0 || named.st_dev != opened.st_dev ||
             named.st_ino != opened.st_ino || named.st_uid != opened.st_uid ||
             named.st_mode != opened.st_mode || named.st_nlink != opened.st_nlink) {
             return std::unexpected(std::string{"snapshot sealing entry changed on open"});
         }
         if (auto acl =
-                glove::detail::check_descriptor_acl(fd.value, glove::detail::acl_scope::integrity);
+                glove::detail::check_descriptor_acl(fd.get(), glove::detail::acl_scope::integrity);
             !acl) {
             return acl;
         }
         const mode_t mode =
             S_ISDIR(opened.st_mode) || (opened.st_mode & S_IXUSR) != 0 ? 0500 : 0400;
-        if (seal && ::fchmod(fd.value, mode) != 0) {
+        if (seal && ::fchmod(fd.get(), mode) != 0) {
             return std::unexpected(system_error("seal pinned snapshot entry"));
         }
         struct stat after{};
         struct stat rebound{};
-        if (::fstat(fd.value, &after) != 0 || ::lstat(entry.c_str(), &rebound) != 0 ||
+        if (::fstat(fd.get(), &after) != 0 || ::lstat(entry.c_str(), &rebound) != 0 ||
             opened.st_dev != after.st_dev || opened.st_ino != after.st_ino ||
             opened.st_uid != after.st_uid || after.st_dev != rebound.st_dev ||
             after.st_ino != rebound.st_ino || after.st_uid != rebound.st_uid ||
@@ -723,7 +713,7 @@ auto protect_snapshot_tree(const std::filesystem::path& payload_root) -> result<
             (seal && (after.st_mode & 07777U) != mode)) {
             return std::unexpected(std::string{"snapshot sealing entry binding changed"});
         }
-        return glove::detail::check_descriptor_acl(fd.value, glove::detail::acl_scope::integrity);
+        return glove::detail::check_descriptor_acl(fd.get(), glove::detail::acl_scope::integrity);
     };
     for (const auto& entry : entries) {
         if (auto checked = inspect_and_seal(entry, false); !checked) {
