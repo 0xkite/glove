@@ -1,6 +1,7 @@
 #pragma once
 
 #include "glove/control/receipt_audit_protocol.hpp"
+#include "glove/detail/transparent_string_map.hpp"
 
 #include "receipt_wire.hpp"
 
@@ -12,7 +13,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 
 namespace glove::control {
 
@@ -56,9 +56,9 @@ struct receipt_audit_protocol::implementation {
     std::string materialization_root;
     std::mutex producer_mutex;
     std::mutex idempotency_mutex;
-    std::unordered_map<std::string, receipt_handlers::idempotency_record> idempotency_records;
+    glove::detail::transparent_string_map<receipt_handlers::idempotency_record> idempotency_records;
     std::mutex session_mutation_mutex;
-    std::unordered_map<std::string, receipt_handlers::session_mutation_record>
+    glove::detail::transparent_string_map<receipt_handlers::session_mutation_record>
         session_mutation_records;
 
     implementation() = default;

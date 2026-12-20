@@ -46,7 +46,7 @@ auto channel_host::admits(std::string_view schema_id) const -> const channel_des
     if (!frozen_) {
         return nullptr;
     }
-    const auto found = descriptors_.find(std::string{schema_id});
+    const auto found = descriptors_.find(schema_id);
     return found == descriptors_.end() ? nullptr : &found->second;
 }
 

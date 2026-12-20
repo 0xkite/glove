@@ -263,7 +263,7 @@ auto find_create_replay_locked(
     if (state.poisoned || !verify_identity(state)) {
         return std::unexpected(storage_failure("session registry is poisoned"));
     }
-    const auto existing = state.requests.find(std::string{idempotency_key});
+    const auto existing = state.requests.find(idempotency_key);
     if (existing == state.requests.end()) {
         return replay_lookup{};
     }
@@ -288,7 +288,7 @@ auto find_start_replay_locked(
     if (state.poisoned || !verify_identity(state)) {
         return std::unexpected(storage_failure("session registry is poisoned"));
     }
-    const auto existing = state.requests.find(std::string{idempotency_key});
+    const auto existing = state.requests.find(idempotency_key);
     if (existing == state.requests.end()) {
         return start_replay_lookup{};
     }
@@ -321,7 +321,7 @@ auto find_starting_replay_locked(
     if (state.poisoned || !verify_identity(state)) {
         return std::unexpected(storage_failure("session registry is poisoned"));
     }
-    const auto existing = state.requests.find(std::string{idempotency_key});
+    const auto existing = state.requests.find(idempotency_key);
     if (existing == state.requests.end()) {
         return starting_replay_lookup{};
     }
@@ -355,7 +355,7 @@ auto find_running_replay_locked(
     if (state.poisoned || !verify_identity(state)) {
         return std::unexpected(storage_failure("session registry is poisoned"));
     }
-    const auto existing = state.requests.find(std::string{idempotency_key});
+    const auto existing = state.requests.find(idempotency_key);
     if (existing == state.requests.end()) {
         return running_replay_lookup{};
     }
@@ -389,7 +389,7 @@ auto find_stopping_replay_locked(
     if (state.poisoned || !verify_identity(state)) {
         return std::unexpected(storage_failure("session registry is poisoned"));
     }
-    const auto existing = state.requests.find(std::string{idempotency_key});
+    const auto existing = state.requests.find(idempotency_key);
     if (existing == state.requests.end()) {
         return stopping_replay_lookup{};
     }
@@ -423,7 +423,7 @@ auto find_failure_replay_locked(
     if (state.poisoned || !verify_identity(state)) {
         return std::unexpected(storage_failure("session registry is poisoned"));
     }
-    const auto existing = state.requests.find(std::string{idempotency_key});
+    const auto existing = state.requests.find(idempotency_key);
     if (existing == state.requests.end()) {
         return failure_replay_lookup{};
     }
@@ -457,7 +457,7 @@ auto find_exited_replay_locked(
         return std::unexpected(storage_failure("session registry is poisoned"));
     }
 
-    const auto existing = state.requests.find(std::string{idempotency_key});
+    const auto existing = state.requests.find(idempotency_key);
     if (existing == state.requests.end()) {
         return exited_replay_lookup{};
     }
@@ -487,7 +487,7 @@ auto find_exited_replay_locked(
     if (state.poisoned || !verify_identity(state)) {
         return std::unexpected(storage_failure("session registry is poisoned"));
     }
-    const auto existing = state.requests.find(std::string{idempotency_key});
+    const auto existing = state.requests.find(idempotency_key);
     if (existing == state.requests.end()) {
         return exited_replay_lookup{};
     }

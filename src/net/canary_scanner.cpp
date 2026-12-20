@@ -55,9 +55,9 @@ auto canary_scanner::build(std::span<const std::string> patterns)
     scanner.nodes_.reserve(reserve_nodes);
     scanner.nodes_.emplace_back(); // root node 0
 
-    std::vector<bool> is_match;
+    std::vector<std::uint8_t> is_match;
     is_match.reserve(reserve_nodes);
-    is_match.push_back(false);
+    is_match.push_back(0U);
 
     int common_first = static_cast<unsigned char>(patterns.front().front());
     for (const auto& pattern : patterns) {
@@ -76,12 +76,12 @@ auto canary_scanner::build(std::span<const std::string> patterns)
                 }
                 const auto next_state = static_cast<std::uint16_t>(scanner.nodes_.size());
                 scanner.nodes_.emplace_back();
-                is_match.push_back(false);
+                is_match.push_back(0U);
                 scanner.nodes_[state].next[byte] = next_state;
             }
             state = scanner.nodes_[state].next[byte];
         }
-        is_match[state] = true;
+        is_match[state] = 1U;
     }
     scanner.common_first_byte_ = common_first;
     if (common_first < 0) {
@@ -109,8 +109,8 @@ auto canary_scanner::build(std::span<const std::string> patterns)
     for (std::size_t head = 0; head < queue.size(); ++head) {
         const std::uint16_t current = queue[head];
         const std::uint16_t fail_state = fail[current];
-        if (is_match[fail_state]) {
-            is_match[current] = true;
+        if (is_match[fail_state] != 0U) {
+            is_match[current] = 1U;
         }
         auto& current_next = scanner.nodes_[current].next;
         const auto& fail_next = scanner.nodes_[fail_state].next;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "glove/control/session_registry.hpp"
+#include "glove/detail/transparent_string_map.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -9,7 +10,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 namespace glove::control {
@@ -67,7 +67,7 @@ public:
     [[nodiscard]] auto admits(std::string_view schema_id) const -> const channel_descriptor*;
 
 private:
-    std::unordered_map<std::string, channel_descriptor> descriptors_;
+    detail::transparent_string_map<channel_descriptor> descriptors_;
     bool frozen_ = false;
 };
 

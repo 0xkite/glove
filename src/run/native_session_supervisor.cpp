@@ -31,16 +31,28 @@ auto leaf_component(std::string_view name) -> bool {
            !name.contains('/') && !name.contains('\0');
 }
 
-// Best-effort bookkeeping: the failure is logged by the caller's sink; the
-// surrounding lifecycle decision does not depend on it.
+// Best-effort bookkeeping: the failure is buffered under lock and flushed by
+// the caller's sink after the mutex is released, so an opaque log callback
+// never executes while holding internal state locks.
+struct deferred_logs {
+    std::vector<std::string> lines;
+
+    void add(std::string line) { lines.push_back(std::move(line)); }
+
+    void flush(const std::function<void(std::string_view)>& sink) const {
+        if (!sink) {
+            return;
+        }
+        for (const auto& line : lines) {
+            sink(line);
+        }
+    }
+};
+
 template<typename T>
-void note(
-    const std::function<void(std::string_view)>& log,
-    std::string_view what,
-    std::expected<T, std::string> outcome
-) {
-    if (!outcome && log) {
-        log(std::string{what} + ": " + outcome.error());
+void note(deferred_logs& logs, std::string_view what, std::expected<T, std::string> outcome) {
+    if (!outcome) {
+        logs.add(std::string{what} + ": " + outcome.error());
     }
 }
 
@@ -129,13 +141,7 @@ struct native_session_supervisor::implementation {
     bool cancellation_persistence_failed = false;
     bool admission_closed = false;
 
-    void log(std::string_view line) const {
-        if (options.log) {
-            options.log(line);
-        }
-    }
-
-    auto journal(journal_event item) -> result<void> {
+    auto journal(journal_event item, deferred_logs& logs) -> result<void> {
         auto fault = store_fault::none;
         if (journal_fault_kind && *journal_fault_kind == item.kind) {
             journal_fault_kind.reset();
@@ -143,18 +149,19 @@ struct native_session_supervisor::implementation {
         }
         auto appended = store->append(std::move(item), fault);
         if (!appended) {
-            log("journal failure: " + appended.error());
+            logs.add("journal failure: " + appended.error());
         }
         return appended;
     }
 
     void record_preparation_result(
-        std::expected<std::optional<native_session_model::settled>, std::string> outcome
+        std::expected<std::optional<native_session_model::settled>, std::string> outcome,
+        deferred_logs& logs
     ) {
         if (!outcome) {
             const auto message = "model preparation transition failed: " + outcome.error();
             last_error = last_error ? *last_error + "; " + message : message;
-            log(message);
+            logs.add(message);
         }
     }
 
@@ -173,114 +180,119 @@ struct native_session_supervisor::implementation {
     // decides whether this is a new mutation, the intent is journaled, and only
     // then the live model applies it. Replays never reach the journal twice.
     auto handle(const management_request& request) -> operation_result {
-        std::scoped_lock lock{mutex};
-        operation_request admitted{
-            .epoch = epoch,
-            .generation = request.observed_generation,
-            .request = request.request,
-            .op = request.op,
-            .checkpoint = request.checkpoint,
-            .body_digest = request.body_digest
-        };
-        native_session_model preview = *model;
-        const auto previewed = preview.submit(admitted);
-        const bool new_record = preview.operation_records() > model->operation_records();
-        if (shutdown && request.op != session_operation::status) {
-            if (!new_record && (previewed.code == result_code::request_conflict ||
-                                (request.op == session_operation::shutdown &&
-                                 previewed.code == result_code::ok))) {
+        deferred_logs logs;
+        const auto outcome = [&]() -> operation_result {
+            std::scoped_lock lock{mutex};
+            operation_request admitted{
+                .epoch = epoch,
+                .generation = request.observed_generation,
+                .request = request.request,
+                .op = request.op,
+                .checkpoint = request.checkpoint,
+                .body_digest = request.body_digest
+            };
+            native_session_model preview = *model;
+            const auto previewed = preview.submit(admitted);
+            const bool new_record = preview.operation_records() > model->operation_records();
+            if (shutdown && request.op != session_operation::status) {
+                if (!new_record && (previewed.code == result_code::request_conflict ||
+                                    (request.op == session_operation::shutdown &&
+                                     previewed.code == result_code::ok))) {
+                    return previewed;
+                }
+                return {
+                    .op = request.op,
+                    .code = result_code::invalid_state,
+                    .final = true,
+                    .snapshot = model->projection()
+                };
+            }
+            if (request.op == session_operation::interrupt) {
+                // No qualified harness interrupt contract exists for this runtime.
+                return {
+                    .op = request.op,
+                    .code = result_code::unsupported_operation,
+                    .final = true,
+                    .snapshot = model->projection()
+                };
+            }
+            if (!new_record) {
                 return previewed;
             }
-            return {
-                .op = request.op,
-                .code = result_code::invalid_state,
-                .final = true,
-                .snapshot = model->projection()
-            };
-        }
-        if (request.op == session_operation::interrupt) {
-            // No qualified harness interrupt contract exists for this runtime.
-            return {
-                .op = request.op,
-                .code = result_code::unsupported_operation,
-                .final = true,
-                .snapshot = model->projection()
-            };
-        }
-        if (!new_record) {
-            return previewed;
-        }
-        if (admission_closed && request.op != session_operation::shutdown) {
-            if (request.op == session_operation::stop && previewed.code == result_code::accepted &&
-                stop_source) {
-                stop_source->request_stop();
-            }
-            return {
-                .op = request.op,
-                .code = result_code::outcome_uncertain,
-                .final = true,
-                .snapshot = model->projection()
-            };
-        }
-        auto intent = event("intent", epoch, previewed.snapshot.generation);
-        intent.request = request.request;
-        intent.body_digest = request.body_digest;
-        intent.op = std::string{to_string(request.op)};
-        if (request.checkpoint) {
-            intent.checkpoint = *request.checkpoint;
-        }
-        if (auto journaled = journal(std::move(intent)); !journaled) {
-            last_error = "request intent persistence failed: " + journaled.error();
-            admission_closed = true;
-            if (!pending) {
-                if (auto recovered = model->intent_persistence_failed(); !recovered) {
-                    *last_error += "; model recovery failed: " + recovered.error();
-                    log(*last_error);
+            if (admission_closed && request.op != session_operation::shutdown) {
+                if (request.op == session_operation::stop &&
+                    previewed.code == result_code::accepted && stop_source) {
+                    stop_source->request_stop();
                 }
+                return {
+                    .op = request.op,
+                    .code = result_code::outcome_uncertain,
+                    .final = true,
+                    .snapshot = model->projection()
+                };
             }
-            if (request.op == session_operation::stop && previewed.code == result_code::accepted &&
-                stop_source) {
-                cancellation_persistence_failed = true;
-                stop_source->request_stop();
+            auto intent = event("intent", epoch, previewed.snapshot.generation);
+            intent.request = request.request;
+            intent.body_digest = request.body_digest;
+            intent.op = std::string{to_string(request.op)};
+            if (request.checkpoint) {
+                intent.checkpoint = *request.checkpoint;
+            }
+            if (auto journaled = journal(std::move(intent), logs); !journaled) {
+                last_error = "request intent persistence failed: " + journaled.error();
+                admission_closed = true;
+                if (!pending) {
+                    if (auto recovered = model->intent_persistence_failed(); !recovered) {
+                        *last_error += "; model recovery failed: " + recovered.error();
+                        logs.add(*last_error);
+                    }
+                }
+                if (request.op == session_operation::stop &&
+                    previewed.code == result_code::accepted && stop_source) {
+                    cancellation_persistence_failed = true;
+                    stop_source->request_stop();
+                }
+                changed.notify_all();
+                return {
+                    .op = request.op,
+                    .code = request.op == session_operation::stop ? result_code::outcome_uncertain
+                                                                  : result_code::capacity,
+                    .final = true,
+                    .snapshot = model->projection()
+                };
+            }
+            const auto submitted = model->submit(admitted);
+            switch (request.op) {
+            case session_operation::start:
+            case session_operation::resume:
+                if (submitted.code == result_code::accepted) {
+                    pending = launch_intent{
+                        .resume = request.op == session_operation::resume,
+                        .checkpoint = request.checkpoint,
+                        .generation = submitted.snapshot.generation
+                    };
+                    stop_source.emplace();
+                    launched = false;
+                }
+                break;
+            case session_operation::stop:
+                if (submitted.code == result_code::accepted && stop_source) {
+                    stop_source->request_stop();
+                }
+                break;
+            case session_operation::shutdown:
+                if (submitted.code == result_code::ok) {
+                    shutdown = true;
+                }
+                break;
+            case session_operation::status:
+            case session_operation::interrupt:
+                break;
             }
             changed.notify_all();
-            return {
-                .op = request.op,
-                .code = request.op == session_operation::stop ? result_code::outcome_uncertain
-                                                              : result_code::capacity,
-                .final = true,
-                .snapshot = model->projection()
-            };
-        }
-        const auto outcome = model->submit(admitted);
-        switch (request.op) {
-        case session_operation::start:
-        case session_operation::resume:
-            if (outcome.code == result_code::accepted) {
-                pending = launch_intent{
-                    .resume = request.op == session_operation::resume,
-                    .checkpoint = request.checkpoint,
-                    .generation = outcome.snapshot.generation
-                };
-                stop_source.emplace();
-                launched = false;
-            }
-            break;
-        case session_operation::stop:
-            if (outcome.code == result_code::accepted && stop_source) {
-                stop_source->request_stop();
-            }
-            break;
-        case session_operation::shutdown:
-            if (outcome.code == result_code::ok) {
-                shutdown = true;
-            }
-            break;
-        case session_operation::status:
-        case session_operation::interrupt:
-            break;
-        }
-        changed.notify_all();
+            return submitted;
+        }();
+        logs.flush(options.log);
         return outcome;
     }
 
@@ -319,123 +331,134 @@ struct native_session_supervisor::implementation {
     // Retained finalization before the quiescent marker. Returns an error only
     // for uncertain publication, which keeps the private run retained.
     auto finalize(const native_private_state& state, std::uint64_t generation) -> result<void> {
-        std::scoped_lock lock{mutex};
-        if (auto journaled = journal(event("outcome_known", epoch, generation)); !journaled) {
-            return journaled;
-        }
-        if (auto known = model->process_outcome_known(); !known) {
-            return known;
-        }
-        changed.notify_all();
-        if (cancellation_persistence_failed) {
-            return std::unexpected("stop intent persistence failed; generation requires recovery");
-        }
-        const std::span<const std::string> directories{
-            history_location.data(), history_location.size() - 1
-        };
-        auto directory = open_chain(state.agent_descriptor(), directories, false);
-        const auto classify = [&](history_status status, std::string_view detail) -> result<void> {
-            auto classified = event("history_classified", epoch, generation);
-            classified.code = std::string{to_string(status)};
-            classified.detail = std::string{detail.substr(0, 512)};
-            if (auto journaled = journal(std::move(classified)); !journaled) {
+        deferred_logs logs;
+        auto outcome = [&]() -> result<void> {
+            std::scoped_lock lock{mutex};
+            if (auto journaled = journal(event("outcome_known", epoch, generation), logs);
+                !journaled) {
                 return journaled;
             }
-            const auto effects = status == history_status::absent ? effects_status::unassessed
-                                                                  : effects_status::incomplete;
-            if (auto recorded = model->history_classified(status, effects); !recorded) {
-                return recorded;
+            if (auto known = model->process_outcome_known(); !known) {
+                return known;
             }
-            return {};
-        };
-        const auto finish = [&]() -> result<void> {
-            if (auto journaled = journal(event("finalized", epoch, generation)); !journaled) {
-                return journaled;
-            }
-            auto settled = model->finalized_without_checkpoint();
             changed.notify_all();
-            if (!settled) {
-                return std::unexpected(settled.error());
+            if (cancellation_persistence_failed) {
+                return std::unexpected(
+                    "stop intent persistence failed; generation requires recovery"
+                );
             }
-            return {};
-        };
-        if (!directory) {
-            if (directory.error() == "absent") {
+            const std::span<const std::string> directories{
+                history_location.data(), history_location.size() - 1
+            };
+            auto directory = open_chain(state.agent_descriptor(), directories, false);
+            const auto classify = [&](history_status status,
+                                      std::string_view detail) -> result<void> {
+                auto classified = event("history_classified", epoch, generation);
+                classified.code = std::string{to_string(status)};
+                classified.detail = std::string{detail.substr(0, 512)};
+                if (auto journaled = journal(std::move(classified), logs); !journaled) {
+                    return journaled;
+                }
+                const auto effects = status == history_status::absent ? effects_status::unassessed
+                                                                      : effects_status::incomplete;
+                if (auto recorded = model->history_classified(status, effects); !recorded) {
+                    return recorded;
+                }
+                return {};
+            };
+            const auto finish = [&]() -> result<void> {
+                if (auto journaled = journal(event("finalized", epoch, generation), logs);
+                    !journaled) {
+                    return journaled;
+                }
+                auto settled = model->finalized_without_checkpoint();
+                changed.notify_all();
+                if (!settled) {
+                    return std::unexpected(settled.error());
+                }
+                return {};
+            };
+            if (!directory) {
+                if (directory.error() == "absent") {
+                    if (auto classified = classify(history_status::absent, {}); !classified) {
+                        return classified;
+                    }
+                    return finish();
+                }
+                if (auto classified = classify(history_status::failed, directory.error());
+                    !classified) {
+                    return classified;
+                }
+                if (auto finished = finish(); !finished) {
+                    return finished;
+                }
+                return std::unexpected("history location unresolved: " + directory.error());
+            }
+            checkpoint_record record{
+                .session = store->metadata().session,
+                .producing_epoch = epoch,
+                .producing_generation = generation,
+                .harness_id = store->metadata().harness_id,
+                .runtime_digest = store->metadata().runtime_digest,
+                .history_format = store->metadata().history_format,
+                .workspace = store->metadata().workspace,
+                .policy_digest = store->metadata().policy_digest,
+                .conversation_id = store->metadata().conversation_id,
+                .history_digest = {},
+                .history_bytes = 0,
+                .history_entries = 0
+            };
+            const auto fault = std::exchange(injected, store_fault::none);
+            auto published = store->publish_checkpoint(
+                record, directory->get(), history_location.back(), validate, fault
+            );
+            if (published) {
+                if (auto classified = model->history_classified(
+                        history_status::available, effects_status::unassessed
+                    );
+                    !classified) {
+                    return classified;
+                }
+                auto settled = model->checkpoint_published(*published);
+                changed.notify_all();
+                if (!settled) {
+                    return std::unexpected(settled.error());
+                }
+                logs.add("checkpoint published: " + *published);
+                return {};
+            }
+            switch (published.error().kind) {
+            case publish_failure_kind::missing:
                 if (auto classified = classify(history_status::absent, {}); !classified) {
                     return classified;
                 }
                 return finish();
+            case publish_failure_kind::refused:
+                logs.add("history refused: " + published.error().message);
+                if (auto classified = classify(history_status::invalid, published.error().message);
+                    !classified) {
+                    return classified;
+                }
+                return finish();
+            case publish_failure_kind::failed:
+                break;
             }
-            if (auto classified = classify(history_status::failed, directory.error());
-                !classified) {
-                return classified;
-            }
-            if (auto finished = finish(); !finished) {
-                return finished;
-            }
-            return std::unexpected("history location unresolved: " + directory.error());
-        }
-        checkpoint_record record{
-            .session = store->metadata().session,
-            .producing_epoch = epoch,
-            .producing_generation = generation,
-            .harness_id = store->metadata().harness_id,
-            .runtime_digest = store->metadata().runtime_digest,
-            .history_format = store->metadata().history_format,
-            .workspace = store->metadata().workspace,
-            .policy_digest = store->metadata().policy_digest,
-            .conversation_id = store->metadata().conversation_id,
-            .history_digest = {},
-            .history_bytes = 0,
-            .history_entries = 0
-        };
-        const auto fault = std::exchange(injected, store_fault::none);
-        auto published = store->publish_checkpoint(
-            record, directory->get(), history_location.back(), validate, fault
-        );
-        if (published) {
-            if (auto classified = model->history_classified(
+            logs.add("checkpoint publication failed: " + published.error().message);
+            auto failed = event("checkpoint_failed", epoch, generation);
+            failed.detail = published.error().message.substr(0, 512);
+            note(logs, "journal checkpoint_failed", journal(std::move(failed), logs));
+            if (auto recorded = model->history_classified(
                     history_status::available, effects_status::unassessed
                 );
-                !classified) {
-                return classified;
+                !recorded) {
+                return recorded;
             }
-            auto settled = model->checkpoint_published(*published);
+            note(logs, "model checkpoint_failed", model->checkpoint_failed());
             changed.notify_all();
-            if (!settled) {
-                return std::unexpected(settled.error());
-            }
-            log("checkpoint published: " + *published);
-            return {};
-        }
-        switch (published.error().kind) {
-        case publish_failure_kind::missing:
-            if (auto classified = classify(history_status::absent, {}); !classified) {
-                return classified;
-            }
-            return finish();
-        case publish_failure_kind::refused:
-            log("history refused: " + published.error().message);
-            if (auto classified = classify(history_status::invalid, published.error().message);
-                !classified) {
-                return classified;
-            }
-            return finish();
-        case publish_failure_kind::failed:
-            break;
-        }
-        log("checkpoint publication failed: " + published.error().message);
-        auto failed = event("checkpoint_failed", epoch, generation);
-        failed.detail = published.error().message.substr(0, 512);
-        note(options.log, "journal checkpoint_failed", journal(std::move(failed)));
-        if (auto recorded =
-                model->history_classified(history_status::available, effects_status::unassessed);
-            !recorded) {
-            return recorded;
-        }
-        note(options.log, "model checkpoint_failed", model->checkpoint_failed());
-        changed.notify_all();
-        return std::unexpected("checkpoint publication failed: " + published.error().message);
+            return std::unexpected("checkpoint publication failed: " + published.error().message);
+        }();
+        logs.flush(options.log);
+        return outcome;
     }
 
     auto run_generation(const launch_intent& intent) -> void {
@@ -453,22 +476,27 @@ struct native_session_supervisor::implementation {
                 return store->admit_checkpoint(intent.checkpoint.value_or(std::string{}), validate);
             }();
             if (!admitted) {
-                std::scoped_lock lock{mutex};
-                auto failed = event("prepare_failed", epoch, intent.generation);
-                failed.detail = admitted.error().substr(0, 512);
-                if (!cancellation_persistence_failed) {
-                    note(options.log, "journal prepare_failed", journal(std::move(failed)));
-                    last_error = admitted.error();
-                } else {
-                    last_error = *last_error + "; preparation failed: " + admitted.error();
+                deferred_logs logs;
+                {
+                    std::scoped_lock lock{mutex};
+                    auto failed = event("prepare_failed", epoch, intent.generation);
+                    failed.detail = admitted.error().substr(0, 512);
+                    if (!cancellation_persistence_failed) {
+                        note(logs, "journal prepare_failed", journal(std::move(failed), logs));
+                        last_error = admitted.error();
+                    } else {
+                        last_error = *last_error + "; preparation failed: " + admitted.error();
+                    }
+                    record_preparation_result(
+                        cancellation_persistence_failed ? model->preparation_persistence_failed()
+                                                        : model->prepare_failed(),
+                        logs
+                    );
+                    pending.reset();
+                    stop_source.reset();
+                    changed.notify_all();
                 }
-                record_preparation_result(
-                    cancellation_persistence_failed ? model->preparation_persistence_failed()
-                                                    : model->prepare_failed()
-                );
-                pending.reset();
-                stop_source.reset();
-                changed.notify_all();
+                logs.flush(options.log);
                 return;
             }
             history = std::move(admitted->history);
@@ -495,22 +523,27 @@ struct native_session_supervisor::implementation {
             .finalize = {}
         };
         if (auto composed = harness->compose(context); !composed) {
-            std::scoped_lock lock{mutex};
-            auto failed = event("prepare_failed", epoch, intent.generation);
-            failed.detail = composed.error().substr(0, 512);
-            if (!cancellation_persistence_failed) {
-                note(options.log, "journal prepare_failed", journal(std::move(failed)));
-                last_error = composed.error();
-            } else {
-                last_error = *last_error + "; preparation failed: " + composed.error();
+            deferred_logs logs;
+            {
+                std::scoped_lock lock{mutex};
+                auto failed = event("prepare_failed", epoch, intent.generation);
+                failed.detail = composed.error().substr(0, 512);
+                if (!cancellation_persistence_failed) {
+                    note(logs, "journal prepare_failed", journal(std::move(failed), logs));
+                    last_error = composed.error();
+                } else {
+                    last_error = *last_error + "; preparation failed: " + composed.error();
+                }
+                record_preparation_result(
+                    cancellation_persistence_failed ? model->preparation_persistence_failed()
+                                                    : model->prepare_failed(),
+                    logs
+                );
+                pending.reset();
+                stop_source.reset();
+                changed.notify_all();
             }
-            record_preparation_result(
-                cancellation_persistence_failed ? model->preparation_persistence_failed()
-                                                : model->prepare_failed()
-            );
-            pending.reset();
-            stop_source.reset();
-            changed.notify_all();
+            logs.flush(options.log);
             return;
         }
         if (intent.resume) {
@@ -519,79 +552,91 @@ struct native_session_supervisor::implementation {
             };
         }
         context.on_launching = [&]() -> result<void> {
-            std::scoped_lock lock{mutex};
-            if (cancellation_persistence_failed) {
-                return std::unexpected("request intent persistence failed before launch");
-            }
-            if (auto recorded = journal(event("launched", epoch, intent.generation)); !recorded) {
-                cancellation_persistence_failed = true;
-                admission_closed = true;
-                last_error = "launch journal persistence failed: " + recorded.error();
-                return std::unexpected(*last_error);
-            }
-            if (auto recorded = model->launched(); !recorded) {
-                cancellation_persistence_failed = true;
-                admission_closed = true;
-                last_error = "launch model transition failed: " + recorded.error();
-                log(*last_error);
-                return std::unexpected(*last_error);
-            }
-            launched = true;
-            ++launches;
-            changed.notify_all();
-            return {};
+            deferred_logs logs;
+            auto outcome = [&]() -> result<void> {
+                std::scoped_lock lock{mutex};
+                if (cancellation_persistence_failed) {
+                    return std::unexpected("request intent persistence failed before launch");
+                }
+                if (auto recorded = journal(event("launched", epoch, intent.generation), logs);
+                    !recorded) {
+                    cancellation_persistence_failed = true;
+                    admission_closed = true;
+                    last_error = "launch journal persistence failed: " + recorded.error();
+                    return std::unexpected(*last_error);
+                }
+                if (auto recorded = model->launched(); !recorded) {
+                    cancellation_persistence_failed = true;
+                    admission_closed = true;
+                    last_error = "launch model transition failed: " + recorded.error();
+                    logs.add(*last_error);
+                    return std::unexpected(*last_error);
+                }
+                launched = true;
+                ++launches;
+                changed.notify_all();
+                return {};
+            }();
+            logs.flush(options.log);
+            return outcome;
         };
         context.finalize = [&](const native_private_state& state, int) -> result<void> {
             return finalize(state, intent.generation);
         };
         auto exited = launch_native_with_context(context, harness->adapter(), stop);
-        std::scoped_lock lock{mutex};
-        if (!exited) {
-            if (cancellation_persistence_failed && last_error) {
-                last_error = *last_error + "; generation ended: " + exited.error();
-            } else {
-                last_error = exited.error();
-            }
-            log("generation ended with error: " + exited.error());
-        }
-        const auto phase = model->projection().phase;
-        if (!launched) {
-            const bool cancelled = stop.stop_requested();
-            auto item =
-                event(cancelled ? "prepare_cancelled" : "prepare_failed", epoch, intent.generation);
+        deferred_logs logs;
+        {
+            std::scoped_lock lock{mutex};
             if (!exited) {
-                item.detail = exited.error().substr(0, 512);
+                if (cancellation_persistence_failed && last_error) {
+                    last_error = *last_error + "; generation ended: " + exited.error();
+                } else {
+                    last_error = exited.error();
+                }
+                logs.add("generation ended with error: " + exited.error());
             }
-            if (!cancellation_persistence_failed) {
-                note(options.log, "journal preparation end", journal(std::move(item)));
+            const auto phase = model->projection().phase;
+            if (!launched) {
+                const bool cancelled = stop.stop_requested();
+                auto item = event(
+                    cancelled ? "prepare_cancelled" : "prepare_failed", epoch, intent.generation
+                );
+                if (!exited) {
+                    item.detail = exited.error().substr(0, 512);
+                }
+                if (!cancellation_persistence_failed) {
+                    note(logs, "journal preparation end", journal(std::move(item), logs));
+                }
+                record_preparation_result(
+                    cancellation_persistence_failed ? model->preparation_persistence_failed()
+                    : cancelled                     ? model->prepare_cancelled()
+                                                    : model->prepare_failed(),
+                    logs
+                );
+            } else if (
+                phase == session_phase::running || phase == session_phase::stopping ||
+                phase == session_phase::interrupting
+            ) {
+                // The owned call returned without a known outcome reaching finalize.
+                auto item = event("outcome_uncertain", epoch, intent.generation);
+                if (!exited) {
+                    item.detail = exited.error().substr(0, 512);
+                }
+                note(logs, "journal outcome_uncertain", journal(std::move(item), logs));
+                note(logs, "model outcome_uncertain", model->process_outcome_uncertain());
+            } else if (phase == session_phase::finalizing && !exited) {
+                auto recovered = model->checkpoint_failed();
+                if (!recovered) {
+                    last_error = *last_error + "; model recovery failed: " + recovered.error();
+                    logs.add(*last_error);
+                }
             }
-            record_preparation_result(
-                cancellation_persistence_failed ? model->preparation_persistence_failed()
-                : cancelled                     ? model->prepare_cancelled()
-                                                : model->prepare_failed()
-            );
-        } else if (
-            phase == session_phase::running || phase == session_phase::stopping ||
-            phase == session_phase::interrupting
-        ) {
-            // The owned call returned without a known outcome reaching finalize.
-            auto item = event("outcome_uncertain", epoch, intent.generation);
-            if (!exited) {
-                item.detail = exited.error().substr(0, 512);
-            }
-            note(options.log, "journal outcome_uncertain", journal(std::move(item)));
-            note(options.log, "model outcome_uncertain", model->process_outcome_uncertain());
-        } else if (phase == session_phase::finalizing && !exited) {
-            auto recovered = model->checkpoint_failed();
-            if (!recovered) {
-                last_error = *last_error + "; model recovery failed: " + recovered.error();
-                log(*last_error);
-            }
+            pending.reset();
+            stop_source.reset();
+            launched = false;
+            changed.notify_all();
         }
-        pending.reset();
-        stop_source.reset();
-        launched = false;
-        changed.notify_all();
+        logs.flush(options.log);
     }
 };
 
@@ -677,11 +722,16 @@ auto native_session_supervisor::create(
         return std::unexpected(restored.error());
     }
     state->options = std::move(options);
-    if (auto journaled = state->journal(
-            event("epoch_started", state->epoch, state->model->projection().generation)
+    {
+        deferred_logs startup_logs;
+        auto journaled = state->journal(
+            event("epoch_started", state->epoch, state->model->projection().generation),
+            startup_logs
         );
-        !journaled) {
-        return std::unexpected(journaled.error());
+        startup_logs.flush(state->options.log);
+        if (!journaled) {
+            return std::unexpected(journaled.error());
+        }
     }
     auto* raw = state.get();
     auto management = native_management_server::start(
@@ -691,11 +741,17 @@ auto native_session_supervisor::create(
         {"status_v1", "stop_v1", "resume_v1"},
         [raw](const management_request& request) { return raw->handle(request); },
         [raw](std::string_view detail) {
-            std::scoped_lock lock{raw->mutex};
-            auto item =
-                event("listener_recreated", raw->epoch, raw->model->projection().generation);
-            item.detail = std::string{detail.substr(0, 512)};
-            note(raw->options.log, "journal listener", raw->journal(std::move(item)));
+            deferred_logs listener_logs;
+            {
+                std::scoped_lock lock{raw->mutex};
+                auto item =
+                    event("listener_recreated", raw->epoch, raw->model->projection().generation);
+                item.detail = std::string{detail.substr(0, 512)};
+                note(
+                    listener_logs, "journal listener", raw->journal(std::move(item), listener_logs)
+                );
+            }
+            listener_logs.flush(raw->options.log);
         }
     );
     if (!management) {
