@@ -43,6 +43,11 @@ if(GLOVE_HARDENING)
     check_pie_supported(LANGUAGES CXX)
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 endif()
+
+# Hide internal symbols by default so static-library symbols are internalized
+# during LTO and executables export only their entry points.
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 include(Dependencies)
 
 # Optional ccache speedup

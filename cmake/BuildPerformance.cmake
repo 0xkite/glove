@@ -46,6 +46,31 @@ function(glove_apply_build_performance target)
         endif()
     endif()
 
+    # Dead-strip unreferenced functions/data in non-Debug, non-sanitizer,
+    # non-coverage builds so static-library binaries ship a minimal surface.
+    if(NOT GLOVE_COVERAGE AND (NOT GLOVE_SANITIZER OR GLOVE_SANITIZER STREQUAL "none"))
+        if(APPLE)
+            check_linker_flag(CXX "-Wl,-dead_strip" GLOVE_HAS_DEAD_STRIP)
+            if(GLOVE_HAS_DEAD_STRIP)
+                target_link_options(${target} INTERFACE
+                    "$<$<NOT:$<CONFIG:Debug>>:-Wl,-dead_strip>")
+                list(APPEND applied "dead-strip")
+            endif()
+        elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            check_cxx_compiler_flag("-ffunction-sections" GLOVE_HAS_FUNCTION_SECTIONS)
+            check_cxx_compiler_flag("-fdata-sections" GLOVE_HAS_DATA_SECTIONS)
+            check_linker_flag(CXX "-Wl,--gc-sections" GLOVE_HAS_GC_SECTIONS)
+            if(GLOVE_HAS_FUNCTION_SECTIONS AND GLOVE_HAS_DATA_SECTIONS AND GLOVE_HAS_GC_SECTIONS)
+                target_compile_options(${target} INTERFACE
+                    "$<$<NOT:$<CONFIG:Debug>>:-ffunction-sections>"
+                    "$<$<NOT:$<CONFIG:Debug>>:-fdata-sections>")
+                target_link_options(${target} INTERFACE
+                    "$<$<NOT:$<CONFIG:Debug>>:-Wl,--gc-sections>")
+                list(APPEND applied "gc-sections")
+            endif()
+        endif()
+    endif()
+
     if(applied)
         list(JOIN applied ", " _applied_text)
         set(GLOVE_BUILD_PERF_APPLIED "${_applied_text}" PARENT_SCOPE)
