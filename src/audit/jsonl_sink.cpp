@@ -1,14 +1,16 @@
 #include "glove/audit/event.hpp"
 #include "glove/audit/sink.hpp"
+#include "glove/detail/unique_fd.hpp"
 
 #include <fcntl.h>
-#include <glaze/json.hpp>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -23,21 +25,66 @@
 
 namespace glove::audit {
 
-// Wire-shape struct: glaze serializes this aggregate into one JSON object per
-// event. Field names are deliberately stable so downstream tooling (e.g. log
-// shippers) doesn't break on internal renames. At namespace scope (not
-// anonymous) so glaze's reflection can take its address.
-struct wire_event {
-    std::string action;
-    std::string tool;
-    std::string arguments;
-    std::string status;
-    std::string error;
-    std::int64_t timestamp_ns;
-    std::int64_t latency_ns;
-};
-
 namespace {
+
+constexpr std::string_view hex_digits = "0123456789abcdef";
+
+void append_json_string(std::string& out, std::string_view value) {
+    out.push_back('"');
+    std::size_t run_start = 0;
+    for (std::size_t i = 0; i < value.size(); ++i) {
+        const auto byte = static_cast<unsigned char>(value[i]);
+        if (byte >= 0x20U && byte != '"' && byte != '\\') {
+            continue;
+        }
+        if (i > run_start) {
+            out.append(value.data() + run_start, i - run_start);
+        }
+        switch (byte) {
+        case '"':
+            out.append("\\\"");
+            break;
+        case '\\':
+            out.append("\\\\");
+            break;
+        case '\b':
+            out.append("\\b");
+            break;
+        case '\f':
+            out.append("\\f");
+            break;
+        case '\n':
+            out.append("\\n");
+            break;
+        case '\r':
+            out.append("\\r");
+            break;
+        case '\t':
+            out.append("\\t");
+            break;
+        default: {
+            std::array<char, 6> escape{
+                '\\', 'u', '0', '0', hex_digits[byte >> 4U], hex_digits[byte & 0x0FU]
+            };
+            out.append(escape.data(), escape.size());
+            break;
+        }
+        }
+        run_start = i + 1U;
+    }
+    if (run_start < value.size()) {
+        out.append(value.data() + run_start, value.size() - run_start);
+    }
+    out.push_back('"');
+}
+
+void append_int64(std::string& out, std::int64_t value) {
+    std::array<char, 32> buf{};
+    const auto [ptr, ec] = std::to_chars(buf.data(), buf.data() + buf.size(), value);
+    if (ec == std::errc{}) {
+        out.append(buf.data(), static_cast<std::size_t>(ptr - buf.data()));
+    }
+}
 
 auto system_error(std::string_view operation) -> std::string {
     return std::string{operation} + ": " +
@@ -99,6 +146,39 @@ auto action_name(action a) -> std::string_view {
         return "sandbox_denial";
     }
     return "unknown";
+}
+
+// Encodes one flat JSONL event record directly without intermediate string
+// copies. Field names are deliberately stable so downstream log shippers do not
+// break on internal renames.
+auto encode_jsonl_event(const event& e) -> std::string {
+    const std::string_view act = action_name(e.what);
+    const std::string_view stat = status_name(e.status);
+    const auto timestamp_ns =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(e.at.time_since_epoch()).count();
+    const auto latency_ns = e.latency.count();
+
+    std::string out;
+    out.reserve(
+        128U + act.size() + e.tool_name.size() + e.arguments_json.size() + stat.size() +
+        e.error_message.size()
+    );
+    out.append(R"({"action":)");
+    append_json_string(out, act);
+    out.append(R"(,"tool":)");
+    append_json_string(out, e.tool_name);
+    out.append(R"(,"arguments":)");
+    append_json_string(out, e.arguments_json);
+    out.append(R"(,"status":)");
+    append_json_string(out, stat);
+    out.append(R"(,"error":)");
+    append_json_string(out, e.error_message);
+    out.append(R"(,"timestamp_ns":)");
+    append_int64(out, timestamp_ns);
+    out.append(R"(,"latency_ns":)");
+    append_int64(out, latency_ns);
+    out.append("}\n");
+    return out;
 }
 
 // Drop the oldest complete records until `incoming` bytes fit under the
@@ -188,39 +268,17 @@ static auto truncate_oldest(
 
 class jsonl_sink final : public sink {
 public:
-    explicit jsonl_sink(int descriptor, jsonl_sink_limits limits, std::uint64_t current_bytes)
-        : descriptor_{descriptor}, limits_{limits}, current_bytes_{current_bytes} {}
-
-    ~jsonl_sink() override {
-        if (descriptor_ >= 0) {
-            ::close(descriptor_);
-        }
-    }
+    explicit jsonl_sink(
+        glove::detail::unique_fd descriptor, jsonl_sink_limits limits, std::uint64_t current_bytes
+    )
+        : descriptor_{std::move(descriptor)}, limits_{limits}, current_bytes_{current_bytes} {}
 
     auto record(const event& e) -> std::expected<void, std::string> override {
-        wire_event w{
-            .action = std::string{action_name(e.what)},
-            .tool = e.tool_name,
-            .arguments = e.arguments_json,
-            .status = std::string{status_name(e.status)},
-            .error = e.error_message,
-            .timestamp_ns =
-                std::chrono::duration_cast<std::chrono::nanoseconds>(e.at.time_since_epoch())
-                    .count(),
-            .latency_ns = e.latency.count(),
-        };
-        auto encoded = glz::write_json(w);
-        if (!encoded) {
-            return std::unexpected(
-                std::string{"glaze write_json: "} +
-                glz::format_error(encoded.error(), std::string{})
-            );
-        }
+        const std::string encoded = encode_jsonl_event(e);
 
         std::scoped_lock lock{mu_};
-        encoded->push_back('\n');
         if (limits_.max_file_bytes != 0) {
-            if (encoded->size() > limits_.max_file_bytes) {
+            if (encoded.size() > limits_.max_file_bytes) {
                 // Hard cap: a single event whose encoded form can never fit
                 // under the cap is dropped with a structured operator note
                 // instead of pushing the journal past its configured bound.
@@ -228,15 +286,15 @@ public:
                     stderr,
                     "gloved: audit event %s dropped: encoded %llu bytes exceeds journal cap %llu"
                     " bytes\n",
-                    w.tool.c_str(),
-                    static_cast<unsigned long long>(encoded->size()),
+                    e.tool_name.c_str(),
+                    static_cast<unsigned long long>(encoded.size()),
                     static_cast<unsigned long long>(limits_.max_file_bytes)
                 );
                 return {};
             }
-            if (current_bytes_ + encoded->size() > limits_.max_file_bytes) {
+            if (current_bytes_ + encoded.size() > limits_.max_file_bytes) {
                 if (auto truncated =
-                        truncate_oldest(descriptor_, limits_, current_bytes_, encoded->size());
+                        truncate_oldest(descriptor_.get(), limits_, current_bytes_, encoded.size());
                     !truncated) {
                     return std::unexpected(truncated.error());
                 } else {
@@ -244,11 +302,11 @@ public:
                 }
             }
         }
-        if (auto written = write_all(descriptor_, *encoded); !written) {
+        if (auto written = write_all(descriptor_.get(), encoded); !written) {
             return written;
         }
-        current_bytes_ += encoded->size();
-        if (::fsync(descriptor_) != 0) {
+        current_bytes_ += encoded.size();
+        if (::fsync(descriptor_.get()) != 0) {
             return std::unexpected(system_error("sync audit event"));
         }
         return {};
@@ -256,7 +314,7 @@ public:
 
 private:
     std::mutex mu_;
-    int descriptor_ = -1;
+    glove::detail::unique_fd descriptor_;
     jsonl_sink_limits limits_;
     std::uint64_t current_bytes_ = 0;
 };
@@ -270,37 +328,34 @@ auto make_jsonl_sink(const std::filesystem::path& path, jsonl_sink_limits limits
     }
     // O_RDWR (not O_WRONLY): the bounded policy must read the journal back to
     // truncate its oldest records.
-    const int descriptor = ::open( // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
-        path.c_str(), O_RDWR | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600
-    );
-    if (descriptor < 0) {
+    glove::detail::unique_fd descriptor{
+        ::open( // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+            path.c_str(), O_RDWR | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600
+        )
+    };
+    if (!descriptor) {
         return std::unexpected(system_error("open audit journal"));
     }
     struct stat metadata{};
-    if (::fstat(descriptor, &metadata) != 0) {
-        const auto error = system_error("inspect audit journal");
-        ::close(descriptor);
-        return std::unexpected(error);
+    if (::fstat(descriptor.get(), &metadata) != 0) {
+        return std::unexpected(system_error("inspect audit journal"));
     }
     if (S_ISREG(metadata.st_mode) && metadata.st_nlink == 0) {
-        ::close(descriptor);
         return std::unexpected(std::string{jsonl_sink_removed});
     }
     if (!S_ISREG(metadata.st_mode) || metadata.st_uid != ::geteuid() || metadata.st_nlink != 1 ||
         (static_cast<unsigned int>(metadata.st_mode) & 0777U) != 0600U) {
-        ::close(descriptor);
         return std::unexpected(
             std::string{"audit journal must be an owner-only single-link regular file"}
         );
     }
-    while (::flock(descriptor, LOCK_EX | LOCK_NB) != 0) {
+    while (::flock(descriptor.get(), LOCK_EX | LOCK_NB) != 0) {
         if (errno == EINTR) {
             continue;
         }
         const auto error = errno == EWOULDBLOCK || errno == EAGAIN
                                ? std::string{jsonl_sink_busy}
                                : system_error("lock audit journal");
-        ::close(descriptor);
         return std::unexpected(error);
     }
     // open, fstat and flock are separate calls. Another launch's retention
@@ -309,17 +364,14 @@ auto make_jsonl_sink(const std::filesystem::path& path, jsonl_sink_limits limits
     // lock is held now, and retention unlinks only what it could lock, so
     // this answer cannot change. Model: formal/AuditJournal.tla.
     struct stat locked{};
-    if (::fstat(descriptor, &locked) != 0) {
-        const auto error = system_error("inspect audit journal");
-        ::close(descriptor);
-        return std::unexpected(error);
+    if (::fstat(descriptor.get(), &locked) != 0) {
+        return std::unexpected(system_error("inspect audit journal"));
     }
     if (locked.st_nlink != 1) {
         const auto error =
             locked.st_nlink == 0
                 ? std::string{jsonl_sink_removed}
                 : std::string{"audit journal must be an owner-only single-link regular file"};
-        ::close(descriptor);
         return std::unexpected(error);
     }
     auto physical_bytes = static_cast<std::uint64_t>(metadata.st_size);
@@ -328,14 +380,13 @@ auto make_jsonl_sink(const std::filesystem::path& path, jsonl_sink_limits limits
         // bounded read before the sink accepts any event; construction never
         // records an unrestricted size that the first truncation would have
         // to allocate wholesale.
-        auto bounded = truncate_oldest(descriptor, limits, physical_bytes, 0);
+        auto bounded = truncate_oldest(descriptor.get(), limits, physical_bytes, 0);
         if (!bounded) {
-            ::close(descriptor);
             return std::unexpected(std::string{"bound audit journal to cap: "} + bounded.error());
         }
         physical_bytes = *bounded;
     }
-    return std::make_shared<jsonl_sink>(descriptor, limits, physical_bytes);
+    return std::make_shared<jsonl_sink>(std::move(descriptor), limits, physical_bytes);
 }
 
 } // namespace glove::audit
