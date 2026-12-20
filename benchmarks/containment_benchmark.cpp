@@ -5,6 +5,7 @@
 #include "src/net/canary_scanner.hpp"
 #include "src/net/egress_connect_parser.hpp"
 #include "src/net/http_syntax.hpp"
+#include "src/net/usage_tokens.hpp"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -86,6 +87,26 @@ auto main() -> int {
         const bool v = glove::net::http::is_valid_field_value("2023-06-01");
         const auto len = glove::net::http::parse_content_length("4096", 8U * 1024U * 1024U);
         return (t && v && len) ? *len : 0U;
+    });
+
+    const std::string usage_sse_body =
+        "event: message_start\n"
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_01\",\"role\":\"assistant\","
+        "\"usage\":{\"input_tokens\":1420,\"output_tokens\":4}}}\n\n"
+        "event: content_block_delta\n"
+        "data: {\"type\":\"content_block_delta\",\"index\":0,"
+        "\"delta\":{\"type\":\"text_delta\",\"text\":\"hello world from sandboxed agent\"}}\n\n"
+        "event: content_block_delta\n"
+        "data: {\"type\":\"content_block_delta\",\"index\":0,"
+        "\"delta\":{\"type\":\"text_delta\",\"text\":\"more streaming output tokens here\"}}\n\n"
+        "event: message_delta\n"
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},"
+        "\"usage\":{\"output_tokens\":318}}\n\n"
+        "data: [DONE]\n";
+
+    run_bench("net.usage_tokens.sse_stream", [&]() -> std::uint64_t {
+        const auto tokens = glove::net::detail::read_usage_tokens(usage_sse_body);
+        return tokens.reported ? (tokens.input + tokens.output) : 0U;
     });
 
     glove::container::profile sample_profile;

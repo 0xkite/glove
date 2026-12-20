@@ -81,6 +81,22 @@ auto run() -> int {
     }
     const auto bounded = read_usage_tokens(deep);
     REQUIRE(bounded.input == 0);
+
+    // Escaped strings containing fake usage keys are ignored; scientific notation
+    // and unicode-escaped usage keys are parsed cleanly.
+    const auto escaped_text = read_usage_tokens(
+        R"({"delta":"{\"usage\":{\"prompt_tokens\":9999}}","usage":{"prompt_tokens":4.2e1,"completion_tokens":8}})"
+    );
+    REQUIRE(escaped_text.reported && escaped_text.input == 42 && escaped_text.output == 8);
+
+    const auto unicode_key =
+        read_usage_tokens(R"({"\u0075sage":{"input_tokens":19,"output_tokens":3}})");
+    REQUIRE(unicode_key.reported && unicode_key.input == 19 && unicode_key.output == 3);
+
+    // Trailing garbage rejects the entire malformed document.
+    const auto trailing = read_usage_tokens(R"({"usage":{"prompt_tokens":10}} trailing)");
+    REQUIRE(!trailing.reported && trailing.input == 0 && trailing.output == 0);
+
     std::printf("usage tokens ok\n");
     return 0;
 }

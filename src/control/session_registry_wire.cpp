@@ -2,6 +2,8 @@
 
 #include "glove/container/digest.hpp"
 
+#include <glaze/json.hpp>
+
 #include <bit>
 #include <limits>
 
@@ -770,11 +772,22 @@ auto encode_record(const persisted_session& record)
 }
 
 auto decode_record(std::string_view payload) -> std::expected<persisted_session, std::string> {
+    constexpr glz::opts strict_read_options{.error_on_unknown_keys = true};
     persisted_session record;
     if (const auto error = glz::read<strict_read_options>(record, payload); error) {
         return std::unexpected(std::string{"decode session registry record failed"});
     }
     return record;
+}
+
+auto decode_plan_runtime_header(std::string_view canonical_plan_json)
+    -> std::optional<plan_runtime_header> {
+    constexpr glz::opts partial_read_options{.error_on_unknown_keys = false};
+    plan_runtime_header header;
+    if (glz::read<partial_read_options>(header, canonical_plan_json)) {
+        return std::nullopt;
+    }
+    return header;
 }
 
 } // namespace glove::control::wire

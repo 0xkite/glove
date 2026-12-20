@@ -17,6 +17,7 @@ add_library(glove_supervisor STATIC
     path_exposure_policy.cpp
     sage_bundle_projection.cpp
     session_plan.cpp
+    session_plan_launch.cpp
 )
 add_library(glove::supervisor ALIAS glove_supervisor)
 

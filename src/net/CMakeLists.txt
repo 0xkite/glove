@@ -23,8 +23,6 @@ endif()
 target_link_libraries(glove_net
     PUBLIC
         glove_options
-    PRIVATE
-        glaze::glaze
 )
 target_include_directories(glove_net
     PUBLIC

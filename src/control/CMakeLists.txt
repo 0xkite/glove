@@ -64,9 +64,6 @@ set(_glove_control_glaze_sources
     receipt_session_handlers.cpp
     remote_protocol.cpp
     remote_validation.cpp
-    session_registry.cpp
-    session_registry_recovery.cpp
-    session_registry_replay.cpp
     session_registry_wire.cpp
 )
 if(APPLE)

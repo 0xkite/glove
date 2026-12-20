@@ -6,7 +6,6 @@
 #include "session_registry_wire.hpp"
 
 #include <fcntl.h>
-#include <glaze/json.hpp>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -2072,10 +2071,8 @@ auto session_registry::enqueue_observation_intent(
             );
         }
         const auto& prior = state_->records[existing->second];
-        wire::plan_runtime_header runtime;
-        const auto runtime_error =
-            glz::read<partial_read_options>(runtime, prior.canonical_plan_json);
-        if (prior.state != "running" || runtime_error || context.runtime_id != runtime.runtime_id ||
+        const auto runtime = wire::decode_plan_runtime_header(prior.canonical_plan_json);
+        if (prior.state != "running" || !runtime || context.runtime_id != runtime->runtime_id ||
             context.controller_plan_digest != prior.controller_plan_digest ||
             context.profile_digest != prior.launch_profile_digest ||
             context.policy_revision != prior.policy_revision ||
