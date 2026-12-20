@@ -1,5 +1,6 @@
 #include "glove/host/control_client.hpp"
 
+#include "glove/detail/unique_fd.hpp"
 #include "glove/supervisor/path_exposure.hpp"
 
 #include <arpa/inet.h>
@@ -131,28 +132,7 @@ constexpr std::size_t max_frame_bytes = std::size_t{1024} * 1024U;
 constexpr std::chrono::seconds io_timeout{5};
 constexpr glz::opts strict_read_options{.error_on_unknown_keys = true};
 
-class unique_fd {
-public:
-    explicit unique_fd(int descriptor = -1) noexcept : descriptor_{descriptor} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-
-    unique_fd(unique_fd&& other) noexcept : descriptor_{std::exchange(other.descriptor_, -1)} {}
-
-    auto operator=(unique_fd&&) -> unique_fd& = delete;
-
-    ~unique_fd() {
-        if (descriptor_ >= 0) {
-            (void)::close(descriptor_);
-        }
-    }
-
-    [[nodiscard]] auto get() const noexcept -> int { return descriptor_; }
-
-private:
-    int descriptor_ = -1;
-};
+using glove::detail::unique_fd;
 
 auto system_error(std::string_view operation, int error_number = errno) -> std::string {
     return std::string{operation} + ": " +

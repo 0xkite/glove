@@ -30,8 +30,10 @@ trap 'rm -rf -- "${work}"' EXIT
 
 run_tlc() {
     local config="$1" module="$2" log="$3"
-    (cd "${ROOT}/formal" && java -XX:+UseParallelGC -cp "${jar}" tlc2.TLC \
-        -workers auto -metadir "${work}/$(basename "${config}")" \
+    mkdir -p "${work}/formal"
+    cp -R "${ROOT}/formal/." "${work}/formal/"
+    (cd "${work}/formal" && java -XX:+UseParallelGC -cp "${jar}" tlc2.TLC \
+        -workers auto -metadir "${work}/meta-$(basename "${config}")" \
         -config "${config}" "${module}.tla") >"${log}" 2>&1
 }
 
@@ -47,12 +49,12 @@ for config in "${configs[@]}"; do
     status=0
     run_tlc "${name}" "${module}" "${log}" || status=$?
     if [[ "${name}" == *.unfixed.cfg ]]; then
-        if grep -q '^Error: Invariant .* is violated' "${log}"; then
+        if grep -qE '^Error: (Invariant .* is violated|Action property .* is violated|Temporal properties were violated)' "${log}"; then
             printf 'ok    %s (violation found, as required: %s)\n' "${name}" \
-                "$(grep -m1 -o 'Invariant [A-Za-z]*' "${log}")"
+                "$(grep -m1 -oE '(Invariant|Action property) [A-Za-z0-9_]*|Temporal properties were violated' "${log}")"
         else
             cat "${log}" >&2
-            fail "${name}: expected an invariant violation, TLC found none"
+            fail "${name}: expected an invariant or property violation, TLC found none"
         fi
     elif [[ ${status} -eq 0 ]] && grep -q 'Model checking completed. No error has been found.' "${log}"; then
         printf 'ok    %s (%s)\n' "${name}" "$(grep -m1 -o '[0-9]* distinct states found' "${log}")"

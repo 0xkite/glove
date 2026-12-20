@@ -3,6 +3,8 @@
 #include "glove/container/digest.hpp"
 #include "glove/container/image_identity.hpp"
 #include "glove/control/remote_validation.hpp"
+#include "glove/detail/identifier_grammar.hpp"
+#include "glove/detail/unique_fd.hpp"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -46,30 +48,7 @@ constexpr std::string_view validation_entrypoint = "/opt/glove/bin/validate-work
 constexpr std::size_t max_docker_output_bytes = max_remote_validation_output_bytes;
 constexpr auto cleanup_command_timeout = std::chrono::seconds{2};
 
-class unique_fd {
-public:
-    explicit unique_fd(int descriptor = -1) noexcept : descriptor_{descriptor} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-
-    unique_fd(unique_fd&& other) noexcept : descriptor_{std::exchange(other.descriptor_, -1)} {}
-
-    auto operator=(unique_fd&&) -> unique_fd& = delete;
-
-    ~unique_fd() {
-        if (descriptor_ >= 0) {
-            (void)::close(descriptor_);
-        }
-    }
-
-    [[nodiscard]] auto get() const noexcept -> int { return descriptor_; }
-
-    [[nodiscard]] auto release() noexcept -> int { return std::exchange(descriptor_, -1); }
-
-private:
-    int descriptor_ = -1;
-};
+using glove::detail::unique_fd;
 
 struct docker_result {
     int exit_code = -1;
@@ -83,10 +62,7 @@ struct docker_result {
 }
 
 [[nodiscard]] auto valid_digest(std::string_view value) -> bool {
-    return value.size() == 71U && value.starts_with("sha256:") &&
-           std::ranges::all_of(value.substr(7), [](char byte) {
-               return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f');
-           });
+    return glove::detail::valid_prefixed_sha256(value);
 }
 
 [[nodiscard]] auto valid_absolute_path(const std::filesystem::path& path) -> bool {

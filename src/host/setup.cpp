@@ -1,6 +1,7 @@
 #include "glove/host/setup.hpp"
 
 #include "glove/container/digest.hpp"
+#include "glove/detail/identifier_grammar.hpp"
 #include "glove/host/runtime_policy.hpp"
 
 #include <fcntl.h>
@@ -409,9 +410,7 @@ auto file_sha256(const std::filesystem::path& path, std::uint64_t max_bytes)
 }
 
 auto valid_digest(std::string_view value) -> bool {
-    return value.size() == 64U && std::ranges::all_of(value, [](char byte) {
-               return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f');
-           });
+    return glove::detail::valid_hex_sha256(value);
 }
 
 auto valid_resource_kind(std::string_view kind) -> bool {

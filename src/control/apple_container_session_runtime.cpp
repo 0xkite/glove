@@ -4,6 +4,8 @@
 #include "glove/container/digest.hpp"
 #include "glove/container/image_identity.hpp"
 #include "glove/control/observation_intent_unix_server.hpp"
+#include "glove/detail/identifier_grammar.hpp"
+#include "glove/detail/unique_fd.hpp"
 #include "glove/net/egress_proxy.hpp"
 #include "glove/supervisor/native_skill_runtime_adapter.hpp"
 #include "glove/supervisor/sage_bundle_projection.hpp"
@@ -100,10 +102,7 @@ auto valid_identifier(std::string_view value, std::size_t max_bytes = 128U) -> b
 }
 
 auto valid_digest(std::string_view value) -> bool {
-    return value.size() == 64U && std::ranges::all_of(value, [](char character) {
-               return (character >= '0' && character <= '9') ||
-                      (character >= 'a' && character <= 'f');
-           });
+    return glove::detail::valid_hex_sha256(value);
 }
 
 auto system_error(std::string_view operation, int error_number = errno) -> std::string {
@@ -318,28 +317,7 @@ inspection_input_valid(std::string_view standard_output, std::string_view standa
            duplicate_key_guard{standard_output}.valid();
 }
 
-class unique_fd {
-public:
-    explicit unique_fd(int descriptor = -1) noexcept : descriptor_{descriptor} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-
-    unique_fd(unique_fd&& other) noexcept : descriptor_{std::exchange(other.descriptor_, -1)} {}
-
-    ~unique_fd() {
-        if (descriptor_ >= 0) {
-            static_cast<void>(::close(descriptor_));
-        }
-    }
-
-    [[nodiscard]] auto get() const noexcept -> int { return descriptor_; }
-
-    [[nodiscard]] auto release() noexcept -> int { return std::exchange(descriptor_, -1); }
-
-private:
-    int descriptor_ = -1;
-};
+using glove::detail::unique_fd;
 
 struct credential_commitment {
     std::string handle;

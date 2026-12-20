@@ -1,5 +1,7 @@
 #include "glove/supervisor/change_apply_recovery.hpp"
 
+#include "glove/detail/identifier_grammar.hpp"
+
 #include <algorithm>
 #include <string>
 #include <string_view>
@@ -9,9 +11,7 @@ namespace glove::supervisor {
 namespace {
 
 auto valid_digest(std::string_view value) -> bool {
-    return value.size() == 64U && std::ranges::all_of(value, [](unsigned char byte) {
-               return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f');
-           });
+    return glove::detail::valid_hex_sha256(value);
 }
 
 } // namespace

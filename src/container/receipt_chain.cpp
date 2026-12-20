@@ -1,5 +1,7 @@
 #include "glove/container/receipt_chain.hpp"
 
+#include "glove/detail/identifier_grammar.hpp"
+
 #include "sha256.hpp"
 
 #include <algorithm>
@@ -57,9 +59,7 @@ private:
 };
 
 auto valid_digest(std::string_view value) noexcept -> bool {
-    return value.size() == 64U && std::ranges::all_of(value, [](unsigned char byte) {
-               return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f');
-           });
+    return glove::detail::valid_hex_sha256(value);
 }
 
 auto valid_identifier(std::string_view value) noexcept -> bool {

@@ -2,6 +2,7 @@
 
 #include "glove/container/digest.hpp"
 #include "glove/control/guest_channel_transport.hpp"
+#include "glove/detail/unique_fd.hpp"
 
 #include "linux_session_executor.hpp"
 
@@ -53,38 +54,7 @@ auto next_session_generation() noexcept -> std::uint64_t {
     return generation.fetch_add(1U);
 }
 
-class unique_fd {
-public:
-    explicit unique_fd(int descriptor = -1) noexcept : descriptor_{descriptor} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-
-    unique_fd(unique_fd&& other) noexcept : descriptor_{std::exchange(other.descriptor_, -1)} {}
-
-    auto operator=(unique_fd&& other) noexcept -> unique_fd& {
-        if (this != &other) {
-            if (descriptor_ >= 0) {
-                static_cast<void>(::close(descriptor_));
-            }
-            descriptor_ = std::exchange(other.descriptor_, -1);
-        }
-        return *this;
-    }
-
-    ~unique_fd() {
-        if (descriptor_ >= 0) {
-            static_cast<void>(::close(descriptor_));
-        }
-    }
-
-    [[nodiscard]] auto get() const noexcept -> int { return descriptor_; }
-
-    [[nodiscard]] auto release() noexcept -> int { return std::exchange(descriptor_, -1); }
-
-private:
-    int descriptor_ = -1;
-};
+using glove::detail::unique_fd;
 
 struct file_identity {
     std::uint64_t device = 0;

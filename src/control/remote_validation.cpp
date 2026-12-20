@@ -1,6 +1,7 @@
 #include "glove/control/remote_validation.hpp"
 
 #include "glove/container/digest.hpp"
+#include "glove/detail/identifier_grammar.hpp"
 
 #include <glaze/json.hpp>
 
@@ -74,10 +75,7 @@ constexpr std::size_t max_request_id_bytes = 128U;
 }
 
 [[nodiscard]] auto valid_digest(std::string_view value) -> bool {
-    return value.size() == 71U && value.starts_with("sha256:") &&
-           std::ranges::all_of(value.substr(7), [](char byte) {
-               return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f');
-           });
+    return glove::detail::valid_prefixed_sha256(value);
 }
 
 [[nodiscard]] auto valid_epoch(std::string_view value) -> bool {

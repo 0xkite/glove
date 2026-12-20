@@ -1,3 +1,4 @@
+#include "glove/detail/identifier_grammar.hpp"
 #include "glove/supervisor/native_skill_runtime_adapter.hpp"
 
 #include "../sha256.hpp"
@@ -35,10 +36,7 @@ constexpr std::size_t max_launch_string_bytes = std::size_t{64} * 1024U;
 constexpr std::uint64_t max_executable_bytes = std::uint64_t{512} * 1024U * 1024U;
 
 auto valid_digest(std::string_view value) -> bool {
-    return value.size() == 64U && std::ranges::all_of(value, [](char character) {
-               return std::isdigit(static_cast<unsigned char>(character)) != 0 ||
-                      (character >= 'a' && character <= 'f');
-           });
+    return glove::detail::valid_hex_sha256(value);
 }
 
 auto valid_identifier(std::string_view value) -> bool {

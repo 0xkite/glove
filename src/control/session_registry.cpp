@@ -67,6 +67,207 @@ auto current_observation_item_locked(
     return item;
 }
 
+[[nodiscard]] auto valid_commitment_envelope(
+    std::uint8_t schema_version,
+    std::string_view session_id,
+    std::string_view controller_plan_digest,
+    std::string_view plan_content_digest,
+    std::string_view authorization_id,
+    std::string_view profile_digest,
+    std::string_view idempotency_key,
+    std::uint64_t now_ms
+) noexcept -> bool {
+    return schema_version == 1 && valid_identifier(session_id) &&
+           valid_digest(controller_plan_digest) && valid_digest(plan_content_digest) &&
+           valid_identifier(authorization_id) && valid_digest(profile_digest) &&
+           valid_identifier(idempotency_key) && now_ms != 0;
+}
+
+[[nodiscard]] auto matches_prior_authorization(
+    const wire::persisted_session& prior,
+    std::string_view session_id,
+    std::string_view controller_plan_digest,
+    std::string_view plan_content_digest,
+    std::string_view authorization_id
+) noexcept -> bool {
+    return prior.session_id == session_id &&
+           prior.controller_plan_digest == controller_plan_digest &&
+           prior.plan_content_digest == plan_content_digest &&
+           prior.authorization_id == authorization_id;
+}
+
+[[nodiscard]] auto matches_prior_execution(
+    const wire::persisted_session& prior,
+    std::string_view session_id,
+    std::string_view controller_plan_digest,
+    std::string_view plan_content_digest,
+    std::string_view authorization_id,
+    std::string_view profile_digest
+) noexcept -> bool {
+    return matches_prior_authorization(
+               prior, session_id, controller_plan_digest, plan_content_digest, authorization_id
+           ) &&
+           prior.launch_profile_digest == profile_digest;
+}
+
+[[nodiscard]] auto valid_post_running_failure_code(session_failure_code code) noexcept -> bool {
+    return code == session_failure_code::supervisor_error ||
+           code == session_failure_code::recovered_without_process ||
+           code == session_failure_code::recovered_terminated;
+}
+
+[[nodiscard]] auto latest_lifecycle_timestamp(const wire::persisted_session& prior) noexcept
+    -> std::uint64_t {
+    if (prior.state == "stopping") {
+        return prior.stopping_at_ms;
+    }
+    return prior.state == "running" ? prior.running_at_ms : prior.starting_at_ms;
+}
+
+[[nodiscard]] auto valid_terminal_envelope_header(
+    std::uint8_t schema_version,
+    std::uint64_t sequence,
+    std::string_view key_id,
+    std::string_view session_id,
+    std::string_view controller_plan_digest,
+    const container::resource_enforcement_receipt& resource,
+    std::string_view receipt_digest_field,
+    std::string_view previous_hmac,
+    std::string_view this_hmac,
+    std::string_view termination_name,
+    std::string_view idempotency_key,
+    const std::expected<std::string, std::string>& computed_digest
+) noexcept -> bool {
+    return schema_version == 1 && sequence != 0 && valid_digest(key_id) &&
+           valid_identifier(session_id) && valid_digest(controller_plan_digest) &&
+           resource.schema_version == 1 && valid_digest(resource.profile_digest) &&
+           valid_digest(receipt_digest_field) && valid_digest(previous_hmac) &&
+           valid_digest(this_hmac) && !termination_name.empty() && resource.started_at_ms != 0 &&
+           resource.finished_at_ms >= resource.started_at_ms && valid_identifier(idempotency_key) &&
+           computed_digest && *computed_digest == receipt_digest_field;
+}
+
+auto next_record_from_prior(
+    const session_registry::implementation& state,
+    const wire::persisted_session& prior,
+    std::string_view operation,
+    std::string_view idempotency_key,
+    std::string request_digest,
+    std::string_view next_state
+) -> wire::persisted_session {
+    wire::persisted_session record = prior;
+    record.schema_version = 1;
+    record.sequence = static_cast<std::uint64_t>(state.records.size()) + 1U;
+    record.operation = std::string{operation};
+    record.idempotency_key = std::string{idempotency_key};
+    record.request_digest = std::move(request_digest);
+    record.state = std::string{next_state};
+    record.previous_hash =
+        state.records.empty() ? std::string(digest_hex_bytes, '0') : state.records.back().this_hash;
+    record.this_hash.clear();
+    record.observation_intent = std::nullopt;
+    return record;
+}
+
+void attach_terminal_receipt(
+    wire::persisted_session& record,
+    std::uint64_t sequence,
+    const std::string& key_id,
+    const std::string& receipt_digest,
+    const std::string& previous_hmac,
+    const std::string& this_hmac,
+    const container::resource_enforcement_receipt& resource,
+    std::string_view termination_name
+) {
+    record.failure_code.clear();
+    record.finished_at_ms = resource.finished_at_ms;
+    record.receipt_started_at_ms = resource.started_at_ms;
+    record.receipt_key_id = key_id;
+    record.receipt_sequence = sequence;
+    record.receipt_digest = receipt_digest;
+    record.receipt_previous_hmac = previous_hmac;
+    record.receipt_hmac = this_hmac;
+    record.termination_cause = std::string{termination_name};
+    record.exit_code = resource.exit_code;
+}
+
+template<typename ResultT, typename ProjectionFn>
+auto lookup_session_record(
+    session_registry::implementation& state, std::string_view session_id, ProjectionFn&& project
+) -> session_registry_result<ResultT> {
+    if (!valid_identifier(session_id)) {
+        return std::unexpected(
+            failure(session_registry_error_code::invalid_request, "invalid session identity")
+        );
+    }
+    const std::scoped_lock lock{state.mutex};
+    if (state.poisoned || !verify_identity(state)) {
+        return std::unexpected(storage_failure("session registry is poisoned"));
+    }
+    const auto existing = state.sessions.find(session_id);
+    if (existing == state.sessions.end()) {
+        return std::unexpected(
+            failure(session_registry_error_code::not_found, "session was not found")
+        );
+    }
+    return std::forward<ProjectionFn>(project)(state.records[existing->second]);
+}
+
+auto lookup_prior_locked(const session_registry::implementation& state, std::string_view session_id)
+    -> session_registry_result<const wire::persisted_session*> {
+    const auto existing = state.sessions.find(session_id);
+    if (existing == state.sessions.end()) {
+        return std::unexpected(
+            failure(session_registry_error_code::not_found, "session was not found")
+        );
+    }
+    return &state.records[existing->second];
+}
+
+template<typename ResultT, typename MatchReplayFn, typename ValidateAndBuildFn, typename ProjectFn>
+auto commit_managed_transition_locked(
+    session_registry::implementation& state,
+    std::string_view session_id,
+    std::string_view idempotency_key,
+    std::string_view replay_conflict_message,
+    MatchReplayFn&& match_replay,
+    ValidateAndBuildFn&& validate_and_build,
+    ProjectFn&& project
+) -> session_registry_result<ResultT> {
+    const std::scoped_lock lock{state.mutex};
+    if (state.poisoned || !verify_identity(state)) {
+        return std::unexpected(storage_failure("session registry is poisoned"));
+    }
+    if (const auto replay = state.requests.find(idempotency_key); replay != state.requests.end()) {
+        const auto& record = state.records[replay->second];
+        if (!match_replay(record)) {
+            return std::unexpected(failure(
+                session_registry_error_code::idempotency_conflict,
+                std::string{replay_conflict_message}
+            ));
+        }
+        return project(record);
+    }
+    auto prior = lookup_prior_locked(state, session_id);
+    if (!prior) {
+        return std::unexpected(prior.error());
+    }
+    auto built = validate_and_build(**prior);
+    if (!built) {
+        return std::unexpected(built.error());
+    }
+    if (state.records.size() >= max_records) {
+        return std::unexpected(
+            failure(session_registry_error_code::capacity, "session registry capacity exhausted")
+        );
+    }
+    auto appended = append_record_locked(state, std::move(*built));
+    if (!appended) {
+        return std::unexpected(appended.error());
+    }
+    return project(state.records.back());
+}
+
 } // namespace
 
 session_registry::session_registry(
@@ -542,12 +743,18 @@ auto session_registry::mark_starting(
     std::string_view idempotency_key,
     std::uint64_t now_ms
 ) -> session_registry_result<session_starting_record> {
-    if (binding.schema_version != 1 || !valid_identifier(binding.session_id) ||
-        !valid_digest(binding.controller_plan_digest) ||
-        !valid_digest(binding.plan_content_digest) || !valid_identifier(binding.authorization_id) ||
-        !valid_digest(binding.profile_digest) || !valid_cgroup_identity(binding.cgroup_identity) ||
-        !valid_filesystem_identity(binding.filesystem_identity) ||
-        !valid_identifier(idempotency_key) || now_ms == 0) {
+    if (!valid_commitment_envelope(
+            binding.schema_version,
+            binding.session_id,
+            binding.controller_plan_digest,
+            binding.plan_content_digest,
+            binding.authorization_id,
+            binding.profile_digest,
+            idempotency_key,
+            now_ms
+        ) ||
+        !valid_cgroup_identity(binding.cgroup_identity) ||
+        !valid_filesystem_identity(binding.filesystem_identity)) {
         return std::unexpected(failure(
             session_registry_error_code::invalid_request, "invalid session execution commitment"
         ));
@@ -573,23 +780,24 @@ auto session_registry::mark_starting(
     if (replay->found) {
         return std::move(replay->record);
     }
-    const auto existing = state_->sessions.find(binding.session_id);
-    if (existing == state_->sessions.end()) {
-        return std::unexpected(
-            failure(session_registry_error_code::not_found, "session was not found")
-        );
+    auto prior_result = lookup_prior_locked(*state_, binding.session_id);
+    if (!prior_result) {
+        return std::unexpected(prior_result.error());
     }
-    const auto& prior = state_->records[existing->second];
+    const auto& prior = **prior_result;
     if (prior.state != "preparing") {
         return std::unexpected(failure(
             session_registry_error_code::invalid_state,
             "session is not eligible for the starting transition"
         ));
     }
-    if (prior.session_id != binding.session_id ||
-        prior.controller_plan_digest != binding.controller_plan_digest ||
-        prior.plan_content_digest != binding.plan_content_digest ||
-        prior.authorization_id != binding.authorization_id ||
+    if (!matches_prior_authorization(
+            prior,
+            binding.session_id,
+            binding.controller_plan_digest,
+            binding.plan_content_digest,
+            binding.authorization_id
+        ) ||
         prior.authorization_expires_at_ms <= now_ms || prior.expires_at_ms <= now_ms) {
         return std::unexpected(failure(
             session_registry_error_code::invalid_authorization,
@@ -615,53 +823,14 @@ auto session_registry::mark_starting(
         );
     }
     const auto authorization_expires_at_ms = prior.authorization_expires_at_ms;
-
-    wire::persisted_session record{
-        .schema_version = 1,
-        .sequence = static_cast<std::uint64_t>(state_->records.size()) + 1U,
-        .operation = "mark_starting",
-        .idempotency_key = std::string{idempotency_key},
-        .session_id = prior.session_id,
-        .controller_plan_digest = prior.controller_plan_digest,
-        .request_digest = std::move(*request_digest),
-        .plan_content_digest = prior.plan_content_digest,
-        .state = "starting",
-        .policy_revision = prior.policy_revision,
-        .expires_at_ms = prior.expires_at_ms,
-        .created_at_ms = prior.created_at_ms,
-        .authorization_id = prior.authorization_id,
-        .authorized_at_ms = prior.authorized_at_ms,
-        .authorization_expires_at_ms = prior.authorization_expires_at_ms,
-        .launch_profile_digest = binding.profile_digest,
-        .starting_at_ms = now_ms,
-        .running_at_ms = 0,
-        .stopping_at_ms = 0,
-        .process_identity_schema_version = 0,
-        .process_pid = 0,
-        .process_boot_id = {},
-        .process_start_time_ticks = 0,
-        .process_cgroup_device = 0,
-        .process_cgroup_inode = 0,
-        .process_cgroup_path_digest = {},
-        .cgroup_identity = binding.cgroup_identity,
-        .filesystem_identity = binding.filesystem_identity,
-        .managed_runtime_identity = std::nullopt,
-        .failure_code = {},
-        .finished_at_ms = 0,
-        .receipt_started_at_ms = 0,
-        .receipt_key_id = {},
-        .receipt_sequence = 0,
-        .receipt_digest = {},
-        .receipt_previous_hmac = {},
-        .receipt_hmac = {},
-        .termination_cause = {},
-        .exit_code = std::nullopt,
-        .canonical_plan_json = prior.canonical_plan_json,
-        .previous_hash = state_->records.empty() ? std::string(digest_hex_bytes, '0')
-                                                 : state_->records.back().this_hash,
-        .this_hash = {},
-        .observation_intent = std::nullopt,
-    };
+    auto record = next_record_from_prior(
+        *state_, prior, "mark_starting", idempotency_key, std::move(*request_digest), "starting"
+    );
+    record.launch_profile_digest = binding.profile_digest;
+    record.starting_at_ms = now_ms;
+    record.cgroup_identity = binding.cgroup_identity;
+    record.filesystem_identity = binding.filesystem_identity;
+    record.managed_runtime_identity = std::nullopt;
     auto appended = append_record_locked(*state_, std::move(record));
     if (!appended) {
         return std::unexpected(appended.error());
@@ -679,42 +848,18 @@ auto session_registry::mark_starting(
 
 auto session_registry::status(std::string_view session_id) const
     -> session_registry_result<session_record> {
-    if (!valid_identifier(session_id)) {
-        return std::unexpected(
-            failure(session_registry_error_code::invalid_request, "invalid session identity")
-        );
-    }
-    const std::scoped_lock lock{state_->mutex};
-    if (state_->poisoned || !verify_identity(*state_)) {
-        return std::unexpected(storage_failure("session registry is poisoned"));
-    }
-    const auto existing = state_->sessions.find(session_id);
-    if (existing == state_->sessions.end()) {
-        return std::unexpected(
-            failure(session_registry_error_code::not_found, "session was not found")
-        );
-    }
-    return public_record(state_->records[existing->second]);
+    return lookup_session_record<session_record>(
+        *state_, session_id, [](const wire::persisted_session& record) {
+            return public_record(record);
+        }
+    );
 }
 
 auto session_registry::starting_status(std::string_view session_id) const
     -> session_registry_result<session_starting_record> {
-    if (!valid_identifier(session_id)) {
-        return std::unexpected(
-            failure(session_registry_error_code::invalid_request, "invalid session identity")
-        );
-    }
-    const std::scoped_lock lock{state_->mutex};
-    if (state_->poisoned || !verify_identity(*state_)) {
-        return std::unexpected(storage_failure("session registry is poisoned"));
-    }
-    const auto existing = state_->sessions.find(session_id);
-    if (existing == state_->sessions.end()) {
-        return std::unexpected(
-            failure(session_registry_error_code::not_found, "session was not found")
-        );
-    }
-    return starting_record_from_wire(state_->records[existing->second]);
+    return lookup_session_record<session_starting_record>(
+        *state_, session_id, starting_record_from_wire
+    );
 }
 
 auto session_registry::mark_running(
@@ -723,15 +868,18 @@ auto session_registry::mark_running(
     std::string_view idempotency_key,
     std::uint64_t now_ms
 ) -> session_registry_result<session_running_record> {
-    if (running_commitment.schema_version != 1 ||
-        !valid_identifier(running_commitment.session_id) ||
-        !valid_digest(running_commitment.controller_plan_digest) ||
-        !valid_digest(running_commitment.plan_content_digest) ||
-        !valid_identifier(running_commitment.authorization_id) ||
-        !valid_digest(running_commitment.profile_digest) ||
+    if (!valid_commitment_envelope(
+            running_commitment.schema_version,
+            running_commitment.session_id,
+            running_commitment.controller_plan_digest,
+            running_commitment.plan_content_digest,
+            running_commitment.authorization_id,
+            running_commitment.profile_digest,
+            idempotency_key,
+            now_ms
+        ) ||
         !valid_process_identity(running_commitment.process_identity) ||
-        !valid_filesystem_identity(running_commitment.filesystem_identity) ||
-        !valid_identifier(idempotency_key) || now_ms == 0) {
+        !valid_filesystem_identity(running_commitment.filesystem_identity)) {
         return std::unexpected(failure(
             session_registry_error_code::invalid_request, "invalid session running commitment"
         ));
@@ -760,24 +908,25 @@ auto session_registry::mark_running(
     if (replay->found) {
         return std::move(replay->record);
     }
-    const auto existing = state_->sessions.find(running_commitment.session_id);
-    if (existing == state_->sessions.end()) {
-        return std::unexpected(
-            failure(session_registry_error_code::not_found, "session was not found")
-        );
+    auto prior_result = lookup_prior_locked(*state_, running_commitment.session_id);
+    if (!prior_result) {
+        return std::unexpected(prior_result.error());
     }
-    const auto& prior = state_->records[existing->second];
+    const auto& prior = **prior_result;
     if (prior.state != "starting") {
         return std::unexpected(failure(
             session_registry_error_code::invalid_state,
             "session is not eligible for the running transition"
         ));
     }
-    if (prior.session_id != running_commitment.session_id ||
-        prior.controller_plan_digest != running_commitment.controller_plan_digest ||
-        prior.plan_content_digest != running_commitment.plan_content_digest ||
-        prior.authorization_id != running_commitment.authorization_id ||
-        prior.launch_profile_digest != running_commitment.profile_digest ||
+    if (!matches_prior_execution(
+            prior,
+            running_commitment.session_id,
+            running_commitment.controller_plan_digest,
+            running_commitment.plan_content_digest,
+            running_commitment.authorization_id,
+            running_commitment.profile_digest
+        ) ||
         !prior.cgroup_identity ||
         prior.cgroup_identity->device != running_commitment.process_identity.cgroup_device ||
         prior.cgroup_identity->inode != running_commitment.process_identity.cgroup_inode ||
@@ -803,53 +952,17 @@ auto session_registry::mark_running(
         );
     }
     const auto starting_at_ms = prior.starting_at_ms;
-
-    wire::persisted_session record{
-        .schema_version = 1,
-        .sequence = static_cast<std::uint64_t>(state_->records.size()) + 1U,
-        .operation = "mark_running",
-        .idempotency_key = std::string{idempotency_key},
-        .session_id = prior.session_id,
-        .controller_plan_digest = prior.controller_plan_digest,
-        .request_digest = std::move(*request_digest),
-        .plan_content_digest = prior.plan_content_digest,
-        .state = "running",
-        .policy_revision = prior.policy_revision,
-        .expires_at_ms = prior.expires_at_ms,
-        .created_at_ms = prior.created_at_ms,
-        .authorization_id = prior.authorization_id,
-        .authorized_at_ms = prior.authorized_at_ms,
-        .authorization_expires_at_ms = prior.authorization_expires_at_ms,
-        .launch_profile_digest = prior.launch_profile_digest,
-        .starting_at_ms = prior.starting_at_ms,
-        .running_at_ms = now_ms,
-        .stopping_at_ms = 0,
-        .process_identity_schema_version = running_commitment.process_identity.schema_version,
-        .process_pid = running_commitment.process_identity.pid,
-        .process_boot_id = running_commitment.process_identity.boot_id,
-        .process_start_time_ticks = running_commitment.process_identity.start_time_ticks,
-        .process_cgroup_device = running_commitment.process_identity.cgroup_device,
-        .process_cgroup_inode = running_commitment.process_identity.cgroup_inode,
-        .process_cgroup_path_digest = running_commitment.process_identity.cgroup_path_digest,
-        .cgroup_identity = prior.cgroup_identity,
-        .filesystem_identity = prior.filesystem_identity,
-        .managed_runtime_identity = std::nullopt,
-        .failure_code = {},
-        .finished_at_ms = 0,
-        .receipt_started_at_ms = 0,
-        .receipt_key_id = {},
-        .receipt_sequence = 0,
-        .receipt_digest = {},
-        .receipt_previous_hmac = {},
-        .receipt_hmac = {},
-        .termination_cause = {},
-        .exit_code = std::nullopt,
-        .canonical_plan_json = prior.canonical_plan_json,
-        .previous_hash = state_->records.empty() ? std::string(digest_hex_bytes, '0')
-                                                 : state_->records.back().this_hash,
-        .this_hash = {},
-        .observation_intent = std::nullopt,
-    };
+    auto record = next_record_from_prior(
+        *state_, prior, "mark_running", idempotency_key, std::move(*request_digest), "running"
+    );
+    record.running_at_ms = now_ms;
+    record.process_identity_schema_version = running_commitment.process_identity.schema_version;
+    record.process_pid = running_commitment.process_identity.pid;
+    record.process_boot_id = running_commitment.process_identity.boot_id;
+    record.process_start_time_ticks = running_commitment.process_identity.start_time_ticks;
+    record.process_cgroup_device = running_commitment.process_identity.cgroup_device;
+    record.process_cgroup_inode = running_commitment.process_identity.cgroup_inode;
+    record.process_cgroup_path_digest = running_commitment.process_identity.cgroup_path_digest;
     auto appended = append_record_locked(*state_, std::move(record));
     if (!appended) {
         return std::unexpected(appended.error());
@@ -866,22 +979,9 @@ auto session_registry::mark_running(
 
 auto session_registry::running_status(std::string_view session_id) const
     -> session_registry_result<session_running_record> {
-    if (!valid_identifier(session_id)) {
-        return std::unexpected(
-            failure(session_registry_error_code::invalid_request, "invalid session identity")
-        );
-    }
-    const std::scoped_lock lock{state_->mutex};
-    if (state_->poisoned || !verify_identity(*state_)) {
-        return std::unexpected(storage_failure("session registry is poisoned"));
-    }
-    const auto existing = state_->sessions.find(session_id);
-    if (existing == state_->sessions.end()) {
-        return std::unexpected(
-            failure(session_registry_error_code::not_found, "session was not found")
-        );
-    }
-    return running_record_from_wire(state_->records[existing->second]);
+    return lookup_session_record<session_running_record>(
+        *state_, session_id, running_record_from_wire
+    );
 }
 
 auto session_registry::mark_stopping(
@@ -889,15 +989,18 @@ auto session_registry::mark_stopping(
     std::string_view idempotency_key,
     std::uint64_t now_ms
 ) -> session_registry_result<session_stopping_record> {
-    if (running_commitment.schema_version != 1 ||
-        !valid_identifier(running_commitment.session_id) ||
-        !valid_digest(running_commitment.controller_plan_digest) ||
-        !valid_digest(running_commitment.plan_content_digest) ||
-        !valid_identifier(running_commitment.authorization_id) ||
-        !valid_digest(running_commitment.profile_digest) ||
+    if (!valid_commitment_envelope(
+            running_commitment.schema_version,
+            running_commitment.session_id,
+            running_commitment.controller_plan_digest,
+            running_commitment.plan_content_digest,
+            running_commitment.authorization_id,
+            running_commitment.profile_digest,
+            idempotency_key,
+            now_ms
+        ) ||
         !valid_process_identity(running_commitment.process_identity) ||
-        !valid_filesystem_identity(running_commitment.filesystem_identity) ||
-        !valid_identifier(idempotency_key) || now_ms == 0) {
+        !valid_filesystem_identity(running_commitment.filesystem_identity)) {
         return std::unexpected(failure(
             session_registry_error_code::invalid_request, "invalid session stopping commitment"
         ));
@@ -916,24 +1019,25 @@ auto session_registry::mark_stopping(
     if (replay->found) {
         return std::move(replay->record);
     }
-    const auto existing = state_->sessions.find(running_commitment.session_id);
-    if (existing == state_->sessions.end()) {
-        return std::unexpected(
-            failure(session_registry_error_code::not_found, "session was not found")
-        );
+    auto prior_result = lookup_prior_locked(*state_, running_commitment.session_id);
+    if (!prior_result) {
+        return std::unexpected(prior_result.error());
     }
-    const auto& prior = state_->records[existing->second];
+    const auto& prior = **prior_result;
     if (prior.state != "running") {
         return std::unexpected(failure(
             session_registry_error_code::invalid_state,
             "session is not eligible for the stopping transition"
         ));
     }
-    if (prior.session_id != running_commitment.session_id ||
-        prior.controller_plan_digest != running_commitment.controller_plan_digest ||
-        prior.plan_content_digest != running_commitment.plan_content_digest ||
-        prior.authorization_id != running_commitment.authorization_id ||
-        prior.launch_profile_digest != running_commitment.profile_digest ||
+    if (!matches_prior_execution(
+            prior,
+            running_commitment.session_id,
+            running_commitment.controller_plan_digest,
+            running_commitment.plan_content_digest,
+            running_commitment.authorization_id,
+            running_commitment.profile_digest
+        ) ||
         !same_process_identity(prior, running_commitment.process_identity) ||
         prior.filesystem_identity != running_commitment.filesystem_identity ||
         now_ms < prior.running_at_ms) {
@@ -949,55 +1053,10 @@ auto session_registry::mark_stopping(
     }
     const auto starting_at_ms = prior.starting_at_ms;
     const auto running_at_ms = prior.running_at_ms;
-    const auto cgroup_identity = prior.cgroup_identity;
-    const auto filesystem_identity = prior.filesystem_identity;
-
-    wire::persisted_session record{
-        .schema_version = 1,
-        .sequence = static_cast<std::uint64_t>(state_->records.size()) + 1U,
-        .operation = "mark_stopping",
-        .idempotency_key = std::string{idempotency_key},
-        .session_id = prior.session_id,
-        .controller_plan_digest = prior.controller_plan_digest,
-        .request_digest = std::move(*request_digest),
-        .plan_content_digest = prior.plan_content_digest,
-        .state = "stopping",
-        .policy_revision = prior.policy_revision,
-        .expires_at_ms = prior.expires_at_ms,
-        .created_at_ms = prior.created_at_ms,
-        .authorization_id = prior.authorization_id,
-        .authorized_at_ms = prior.authorized_at_ms,
-        .authorization_expires_at_ms = prior.authorization_expires_at_ms,
-        .launch_profile_digest = prior.launch_profile_digest,
-        .starting_at_ms = prior.starting_at_ms,
-        .running_at_ms = prior.running_at_ms,
-        .stopping_at_ms = now_ms,
-        .process_identity_schema_version = prior.process_identity_schema_version,
-        .process_pid = prior.process_pid,
-        .process_boot_id = prior.process_boot_id,
-        .process_start_time_ticks = prior.process_start_time_ticks,
-        .process_cgroup_device = prior.process_cgroup_device,
-        .process_cgroup_inode = prior.process_cgroup_inode,
-        .process_cgroup_path_digest = prior.process_cgroup_path_digest,
-        .cgroup_identity = cgroup_identity,
-        .filesystem_identity = filesystem_identity,
-        .managed_runtime_identity = std::nullopt,
-        .failure_code = {},
-        .finished_at_ms = 0,
-        .receipt_started_at_ms = 0,
-        .receipt_key_id = {},
-        .receipt_sequence = 0,
-        .receipt_digest = {},
-        .receipt_previous_hmac = {},
-        .receipt_hmac = {},
-        .termination_cause = {},
-        .exit_code = std::nullopt,
-        .canonical_plan_json = prior.canonical_plan_json,
-        .previous_hash = state_->records.empty() ? std::string(digest_hex_bytes, '0')
-                                                 : state_->records.back().this_hash,
-        .this_hash = {},
-        .observation_intent = std::nullopt,
-    };
+    auto record = next_record_from_prior(
+        *state_, prior, "mark_stopping", idempotency_key, std::move(*request_digest), "stopping"
+    );
+    record.stopping_at_ms = now_ms;
     auto appended = append_record_locked(*state_, std::move(record));
     if (!appended) {
         return std::unexpected(appended.error());
@@ -1015,22 +1074,9 @@ auto session_registry::mark_stopping(
 
 auto session_registry::stopping_status(std::string_view session_id) const
     -> session_registry_result<session_stopping_record> {
-    if (!valid_identifier(session_id)) {
-        return std::unexpected(
-            failure(session_registry_error_code::invalid_request, "invalid session identity")
-        );
-    }
-    const std::scoped_lock lock{state_->mutex};
-    if (state_->poisoned || !verify_identity(*state_)) {
-        return std::unexpected(storage_failure("session registry is poisoned"));
-    }
-    const auto existing = state_->sessions.find(session_id);
-    if (existing == state_->sessions.end()) {
-        return std::unexpected(
-            failure(session_registry_error_code::not_found, "session was not found")
-        );
-    }
-    return stopping_record_from_wire(state_->records[existing->second]);
+    return lookup_session_record<session_stopping_record>(
+        *state_, session_id, stopping_record_from_wire
+    );
 }
 
 auto session_registry::mark_exited(
@@ -1040,15 +1086,20 @@ auto session_registry::mark_exited(
 ) -> session_registry_result<session_exited_record> {
     const auto termination_name = termination_cause_name(terminal.receipt.termination_cause);
     auto receipt_digest = container::resource_enforcement_receipt_digest(terminal.receipt);
-    if (terminal.schema_version != 1 || terminal.sequence == 0 || !valid_digest(terminal.key_id) ||
-        !valid_identifier(terminal.session_id) || !valid_digest(terminal.controller_plan_digest) ||
-        terminal.receipt.schema_version != 1 || !valid_digest(terminal.receipt.profile_digest) ||
-        !valid_digest(terminal.receipt_digest) || !valid_digest(terminal.previous_hmac) ||
-        !valid_digest(terminal.this_hmac) || termination_name.empty() ||
-        terminal.receipt.started_at_ms == 0 ||
-        terminal.receipt.finished_at_ms < terminal.receipt.started_at_ms ||
-        !valid_identifier(idempotency_key) || !receipt_digest ||
-        *receipt_digest != terminal.receipt_digest) {
+    if (!valid_terminal_envelope_header(
+            terminal.schema_version,
+            terminal.sequence,
+            terminal.key_id,
+            terminal.session_id,
+            terminal.controller_plan_digest,
+            terminal.receipt,
+            terminal.receipt_digest,
+            terminal.previous_hmac,
+            terminal.this_hmac,
+            termination_name,
+            idempotency_key,
+            receipt_digest
+        )) {
         return std::unexpected(failure(
             session_registry_error_code::invalid_request,
             "invalid authenticated session terminal envelope"
@@ -1077,13 +1128,11 @@ auto session_registry::mark_exited(
     if (replay->found) {
         return std::move(replay->record);
     }
-    const auto existing = state_->sessions.find(terminal.session_id);
-    if (existing == state_->sessions.end()) {
-        return std::unexpected(
-            failure(session_registry_error_code::not_found, "session was not found")
-        );
+    auto prior_result = lookup_prior_locked(*state_, terminal.session_id);
+    if (!prior_result) {
+        return std::unexpected(prior_result.error());
     }
-    const auto& prior = state_->records[existing->second];
+    const auto& prior = **prior_result;
     if (refinement_plan(prior.canonical_plan_json)) {
         return std::unexpected(failure(
             session_registry_error_code::invalid_authorization,
@@ -1100,8 +1149,7 @@ auto session_registry::mark_exited(
         prior.controller_plan_digest != terminal.controller_plan_digest ||
         prior.launch_profile_digest != terminal.receipt.profile_digest ||
         terminal.receipt.started_at_ms > prior.running_at_ms ||
-        terminal.receipt.finished_at_ms <
-            (prior.state == "stopping" ? prior.stopping_at_ms : prior.running_at_ms)) {
+        terminal.receipt.finished_at_ms < latest_lifecycle_timestamp(prior)) {
         return std::unexpected(failure(
             session_registry_error_code::invalid_state,
             "terminal envelope does not match the durable running session"
@@ -1120,55 +1168,20 @@ auto session_registry::mark_exited(
         state_->poisoned = true;
         return std::unexpected(storage_failure("session registry process identity is invalid"));
     }
-    const auto cgroup_identity = *prior.cgroup_identity;
     const auto filesystem_identity = *prior.filesystem_identity;
-
-    wire::persisted_session record{
-        .schema_version = 1,
-        .sequence = static_cast<std::uint64_t>(state_->records.size()) + 1U,
-        .operation = "mark_exited",
-        .idempotency_key = std::string{idempotency_key},
-        .session_id = prior.session_id,
-        .controller_plan_digest = prior.controller_plan_digest,
-        .request_digest = std::move(*request_digest),
-        .plan_content_digest = prior.plan_content_digest,
-        .state = "exited",
-        .policy_revision = prior.policy_revision,
-        .expires_at_ms = prior.expires_at_ms,
-        .created_at_ms = prior.created_at_ms,
-        .authorization_id = prior.authorization_id,
-        .authorized_at_ms = prior.authorized_at_ms,
-        .authorization_expires_at_ms = prior.authorization_expires_at_ms,
-        .launch_profile_digest = prior.launch_profile_digest,
-        .starting_at_ms = prior.starting_at_ms,
-        .running_at_ms = prior.running_at_ms,
-        .stopping_at_ms = prior.stopping_at_ms,
-        .process_identity_schema_version = prior.process_identity_schema_version,
-        .process_pid = prior.process_pid,
-        .process_boot_id = prior.process_boot_id,
-        .process_start_time_ticks = prior.process_start_time_ticks,
-        .process_cgroup_device = prior.process_cgroup_device,
-        .process_cgroup_inode = prior.process_cgroup_inode,
-        .process_cgroup_path_digest = prior.process_cgroup_path_digest,
-        .cgroup_identity = cgroup_identity,
-        .filesystem_identity = filesystem_identity,
-        .managed_runtime_identity = std::nullopt,
-        .failure_code = {},
-        .finished_at_ms = terminal.receipt.finished_at_ms,
-        .receipt_started_at_ms = terminal.receipt.started_at_ms,
-        .receipt_key_id = terminal.key_id,
-        .receipt_sequence = terminal.sequence,
-        .receipt_digest = terminal.receipt_digest,
-        .receipt_previous_hmac = terminal.previous_hmac,
-        .receipt_hmac = terminal.this_hmac,
-        .termination_cause = std::string{termination_name},
-        .exit_code = terminal.receipt.exit_code,
-        .canonical_plan_json = prior.canonical_plan_json,
-        .previous_hash = state_->records.empty() ? std::string(digest_hex_bytes, '0')
-                                                 : state_->records.back().this_hash,
-        .this_hash = {},
-        .observation_intent = std::nullopt,
-    };
+    auto record = next_record_from_prior(
+        *state_, prior, "mark_exited", idempotency_key, std::move(*request_digest), "exited"
+    );
+    attach_terminal_receipt(
+        record,
+        terminal.sequence,
+        terminal.key_id,
+        terminal.receipt_digest,
+        terminal.previous_hmac,
+        terminal.this_hmac,
+        terminal.receipt,
+        termination_name
+    );
     auto appended = append_record_locked(*state_, std::move(record));
     if (!appended) {
         return std::unexpected(appended.error());
@@ -1194,22 +1207,9 @@ auto session_registry::mark_exited(
 
 auto session_registry::exited_status(std::string_view session_id) const
     -> session_registry_result<session_exited_record> {
-    if (!valid_identifier(session_id)) {
-        return std::unexpected(
-            failure(session_registry_error_code::invalid_request, "invalid session identity")
-        );
-    }
-    const std::scoped_lock lock{state_->mutex};
-    if (state_->poisoned || !verify_identity(*state_)) {
-        return std::unexpected(storage_failure("session registry is poisoned"));
-    }
-    const auto existing = state_->sessions.find(session_id);
-    if (existing == state_->sessions.end()) {
-        return std::unexpected(
-            failure(session_registry_error_code::not_found, "session was not found")
-        );
-    }
-    return exited_record_from_wire(state_->records[existing->second]);
+    return lookup_session_record<session_exited_record>(
+        *state_, session_id, exited_record_from_wire
+    );
 }
 
 auto session_registry::mark_refinement_exited(
@@ -1220,17 +1220,23 @@ auto session_registry::mark_refinement_exited(
     const auto& resource = terminal.receipt.resource_receipt;
     const auto termination_name = termination_cause_name(resource.termination_cause);
     auto receipt_digest = container::refinement_evaluation_receipt_digest(terminal.receipt);
-    if (terminal.schema_version != 1 || terminal.sequence == 0 || !valid_digest(terminal.key_id) ||
-        !valid_identifier(terminal.session_id) || !valid_digest(terminal.controller_plan_digest) ||
-        terminal.receipt.schema_version !=
+    if (terminal.receipt.schema_version !=
             container::refinement_evaluation_receipt_schema_version ||
         terminal.receipt.runtime_template_id != container::refinement_runtime_template_id ||
-        resource.schema_version != 1 || !valid_digest(resource.profile_digest) ||
-        !valid_digest(terminal.receipt_digest) || !valid_digest(terminal.previous_hmac) ||
-        !valid_digest(terminal.this_hmac) || termination_name.empty() ||
-        resource.started_at_ms == 0 || resource.finished_at_ms < resource.started_at_ms ||
-        !valid_identifier(idempotency_key) || !receipt_digest ||
-        *receipt_digest != terminal.receipt_digest) {
+        !valid_terminal_envelope_header(
+            terminal.schema_version,
+            terminal.sequence,
+            terminal.key_id,
+            terminal.session_id,
+            terminal.controller_plan_digest,
+            resource,
+            terminal.receipt_digest,
+            terminal.previous_hmac,
+            terminal.this_hmac,
+            termination_name,
+            idempotency_key,
+            receipt_digest
+        )) {
         return std::unexpected(failure(
             session_registry_error_code::invalid_request,
             "invalid authenticated refinement terminal envelope"
@@ -1259,13 +1265,11 @@ auto session_registry::mark_refinement_exited(
     if (replay->found) {
         return std::move(replay->record);
     }
-    const auto existing = state_->sessions.find(terminal.session_id);
-    if (existing == state_->sessions.end()) {
-        return std::unexpected(
-            failure(session_registry_error_code::not_found, "session was not found")
-        );
+    auto prior_result = lookup_prior_locked(*state_, terminal.session_id);
+    if (!prior_result) {
+        return std::unexpected(prior_result.error());
     }
-    const auto& prior = state_->records[existing->second];
+    const auto& prior = **prior_result;
     if (!refinement_plan(prior.canonical_plan_json)) {
         return std::unexpected(failure(
             session_registry_error_code::invalid_authorization,
@@ -1282,8 +1286,7 @@ auto session_registry::mark_refinement_exited(
         prior.controller_plan_digest != terminal.controller_plan_digest ||
         prior.launch_profile_digest != resource.profile_digest ||
         resource.started_at_ms > prior.running_at_ms ||
-        resource.finished_at_ms <
-            (prior.state == "stopping" ? prior.stopping_at_ms : prior.running_at_ms)) {
+        resource.finished_at_ms < latest_lifecycle_timestamp(prior)) {
         return std::unexpected(failure(
             session_registry_error_code::invalid_state,
             "refinement envelope does not match the durable running session"
@@ -1303,27 +1306,24 @@ auto session_registry::mark_refinement_exited(
     const auto starting_at_ms = prior.starting_at_ms;
     const auto running_at_ms = prior.running_at_ms;
     const auto stopping_at_ms = prior.stopping_at_ms;
-
-    wire::persisted_session record = prior;
-    record.schema_version = 1;
-    record.sequence = static_cast<std::uint64_t>(state_->records.size()) + 1U;
-    record.operation = "mark_refinement_exited";
-    record.idempotency_key = std::string{idempotency_key};
-    record.request_digest = std::move(*request_digest);
-    record.state = "exited";
-    record.failure_code.clear();
-    record.finished_at_ms = resource.finished_at_ms;
-    record.receipt_started_at_ms = resource.started_at_ms;
-    record.receipt_key_id = terminal.key_id;
-    record.receipt_sequence = terminal.sequence;
-    record.receipt_digest = terminal.receipt_digest;
-    record.receipt_previous_hmac = terminal.previous_hmac;
-    record.receipt_hmac = terminal.this_hmac;
-    record.termination_cause = std::string{termination_name};
-    record.exit_code = resource.exit_code;
-    record.previous_hash = state_->records.empty() ? std::string(digest_hex_bytes, '0')
-                                                   : state_->records.back().this_hash;
-    record.this_hash.clear();
+    auto record = next_record_from_prior(
+        *state_,
+        prior,
+        "mark_refinement_exited",
+        idempotency_key,
+        std::move(*request_digest),
+        "exited"
+    );
+    attach_terminal_receipt(
+        record,
+        terminal.sequence,
+        terminal.key_id,
+        terminal.receipt_digest,
+        terminal.previous_hmac,
+        terminal.this_hmac,
+        resource,
+        termination_name
+    );
     auto appended = append_record_locked(*state_, std::move(record));
     if (!appended) {
         return std::unexpected(appended.error());
@@ -1354,13 +1354,17 @@ auto session_registry::mark_failed(
 ) -> session_registry_result<session_failed_record> {
     const auto failure_name = failure_code_name(failure_commitment.code);
     const auto parsed_failure = failure_code_from_wire(failure_name);
-    if (failure_commitment.schema_version != 1 ||
-        !valid_identifier(failure_commitment.session_id) ||
-        !valid_digest(failure_commitment.controller_plan_digest) ||
-        !valid_digest(failure_commitment.plan_content_digest) ||
-        !valid_identifier(failure_commitment.authorization_id) ||
-        !valid_digest(failure_commitment.profile_digest) || !valid_identifier(idempotency_key) ||
-        now_ms == 0 || !parsed_failure || *parsed_failure != failure_commitment.code) {
+    if (!valid_commitment_envelope(
+            failure_commitment.schema_version,
+            failure_commitment.session_id,
+            failure_commitment.controller_plan_digest,
+            failure_commitment.plan_content_digest,
+            failure_commitment.authorization_id,
+            failure_commitment.profile_digest,
+            idempotency_key,
+            now_ms
+        ) ||
+        !parsed_failure || *parsed_failure != failure_commitment.code) {
         return std::unexpected(failure(
             session_registry_error_code::invalid_request, "invalid session failure commitment"
         ));
@@ -1379,31 +1383,28 @@ auto session_registry::mark_failed(
     if (replay->found) {
         return std::move(replay->record);
     }
-    const auto existing = state_->sessions.find(failure_commitment.session_id);
-    if (existing == state_->sessions.end()) {
-        return std::unexpected(
-            failure(session_registry_error_code::not_found, "session was not found")
-        );
+    auto prior_result = lookup_prior_locked(*state_, failure_commitment.session_id);
+    if (!prior_result) {
+        return std::unexpected(prior_result.error());
     }
-    const auto& prior = state_->records[existing->second];
+    const auto& prior = **prior_result;
     if (prior.state != "starting" && prior.state != "running" && prior.state != "stopping") {
         return std::unexpected(failure(
             session_registry_error_code::invalid_state,
             "session is not eligible for the failed transition"
         ));
     }
-    if (prior.session_id != failure_commitment.session_id ||
-        prior.controller_plan_digest != failure_commitment.controller_plan_digest ||
-        prior.plan_content_digest != failure_commitment.plan_content_digest ||
-        prior.authorization_id != failure_commitment.authorization_id ||
-        prior.launch_profile_digest != failure_commitment.profile_digest ||
-        now_ms < (prior.state == "stopping"
-                      ? prior.stopping_at_ms
-                      : (prior.state == "running" ? prior.running_at_ms : prior.starting_at_ms)) ||
+    if (!matches_prior_execution(
+            prior,
+            failure_commitment.session_id,
+            failure_commitment.controller_plan_digest,
+            failure_commitment.plan_content_digest,
+            failure_commitment.authorization_id,
+            failure_commitment.profile_digest
+        ) ||
+        now_ms < latest_lifecycle_timestamp(prior) ||
         ((prior.state == "running" || prior.state == "stopping") &&
-         failure_commitment.code != session_failure_code::supervisor_error &&
-         failure_commitment.code != session_failure_code::recovered_without_process &&
-         failure_commitment.code != session_failure_code::recovered_terminated)) {
+         !valid_post_running_failure_code(failure_commitment.code))) {
         return std::unexpected(failure(
             session_registry_error_code::invalid_state,
             "failure commitment does not match the durable starting session"
@@ -1424,53 +1425,11 @@ auto session_registry::mark_failed(
     }
     const auto cgroup_identity = prior.cgroup_identity;
     const auto filesystem_identity = prior.filesystem_identity;
-
-    wire::persisted_session record{
-        .schema_version = 1,
-        .sequence = static_cast<std::uint64_t>(state_->records.size()) + 1U,
-        .operation = "mark_failed",
-        .idempotency_key = std::string{idempotency_key},
-        .session_id = prior.session_id,
-        .controller_plan_digest = prior.controller_plan_digest,
-        .request_digest = std::move(*request_digest),
-        .plan_content_digest = prior.plan_content_digest,
-        .state = "failed",
-        .policy_revision = prior.policy_revision,
-        .expires_at_ms = prior.expires_at_ms,
-        .created_at_ms = prior.created_at_ms,
-        .authorization_id = prior.authorization_id,
-        .authorized_at_ms = prior.authorized_at_ms,
-        .authorization_expires_at_ms = prior.authorization_expires_at_ms,
-        .launch_profile_digest = prior.launch_profile_digest,
-        .starting_at_ms = prior.starting_at_ms,
-        .running_at_ms = prior.running_at_ms,
-        .stopping_at_ms = prior.stopping_at_ms,
-        .process_identity_schema_version = prior.process_identity_schema_version,
-        .process_pid = prior.process_pid,
-        .process_boot_id = prior.process_boot_id,
-        .process_start_time_ticks = prior.process_start_time_ticks,
-        .process_cgroup_device = prior.process_cgroup_device,
-        .process_cgroup_inode = prior.process_cgroup_inode,
-        .process_cgroup_path_digest = prior.process_cgroup_path_digest,
-        .cgroup_identity = cgroup_identity,
-        .filesystem_identity = filesystem_identity,
-        .managed_runtime_identity = std::nullopt,
-        .failure_code = std::string{failure_name},
-        .finished_at_ms = now_ms,
-        .receipt_started_at_ms = 0,
-        .receipt_key_id = {},
-        .receipt_sequence = 0,
-        .receipt_digest = {},
-        .receipt_previous_hmac = {},
-        .receipt_hmac = {},
-        .termination_cause = {},
-        .exit_code = std::nullopt,
-        .canonical_plan_json = prior.canonical_plan_json,
-        .previous_hash = state_->records.empty() ? std::string(digest_hex_bytes, '0')
-                                                 : state_->records.back().this_hash,
-        .this_hash = {},
-        .observation_intent = std::nullopt,
-    };
+    auto record = next_record_from_prior(
+        *state_, prior, "mark_failed", idempotency_key, std::move(*request_digest), "failed"
+    );
+    record.failure_code = std::string{failure_name};
+    record.finished_at_ms = now_ms;
     auto appended = append_record_locked(*state_, std::move(record));
     if (!appended) {
         return std::unexpected(appended.error());
@@ -1491,22 +1450,9 @@ auto session_registry::mark_failed(
 
 auto session_registry::failed_status(std::string_view session_id) const
     -> session_registry_result<session_failed_record> {
-    if (!valid_identifier(session_id)) {
-        return std::unexpected(
-            failure(session_registry_error_code::invalid_request, "invalid session identity")
-        );
-    }
-    const std::scoped_lock lock{state_->mutex};
-    if (state_->poisoned || !verify_identity(*state_)) {
-        return std::unexpected(storage_failure("session registry is poisoned"));
-    }
-    const auto existing = state_->sessions.find(session_id);
-    if (existing == state_->sessions.end()) {
-        return std::unexpected(
-            failure(session_registry_error_code::not_found, "session was not found")
-        );
-    }
-    return failed_record_from_wire(state_->records[existing->second]);
+    return lookup_session_record<session_failed_record>(
+        *state_, session_id, failed_record_from_wire
+    );
 }
 
 auto session_registry::mark_managed_starting(
@@ -1515,12 +1461,17 @@ auto session_registry::mark_managed_starting(
     std::string_view idempotency_key,
     std::uint64_t now_ms
 ) -> session_registry_result<managed_session_lifecycle_record> {
-    if (binding.schema_version != 1 || !valid_identifier(binding.session_id) ||
-        !valid_digest(binding.controller_plan_digest) ||
-        !valid_digest(binding.plan_content_digest) || !valid_identifier(binding.authorization_id) ||
-        !valid_digest(binding.profile_digest) ||
-        !valid_managed_runtime_identity(binding.runtime_identity) ||
-        !valid_identifier(idempotency_key) || now_ms == 0) {
+    if (!valid_commitment_envelope(
+            binding.schema_version,
+            binding.session_id,
+            binding.controller_plan_digest,
+            binding.plan_content_digest,
+            binding.authorization_id,
+            binding.profile_digest,
+            idempotency_key,
+            now_ms
+        ) ||
+        !valid_managed_runtime_identity(binding.runtime_identity)) {
         return std::unexpected(failure(
             session_registry_error_code::invalid_request,
             "invalid managed session execution commitment"
@@ -1538,109 +1489,66 @@ auto session_registry::mark_managed_starting(
     if (!request_digest) {
         return std::unexpected(storage_failure(request_digest.error()));
     }
-    const std::scoped_lock lock{state_->mutex};
-    if (state_->poisoned || !verify_identity(*state_)) {
-        return std::unexpected(storage_failure("session registry is poisoned"));
-    }
-    if (const auto replay = state_->requests.find(idempotency_key);
-        replay != state_->requests.end()) {
-        const auto& record = state_->records[replay->second];
-        if (record.operation != "mark_managed_starting" ||
-            record.session_id != binding.session_id ||
-            record.controller_plan_digest != binding.controller_plan_digest ||
-            record.plan_content_digest != binding.plan_content_digest ||
-            record.authorization_id != binding.authorization_id ||
-            record.launch_profile_digest != binding.profile_digest ||
-            record.managed_runtime_identity != binding.runtime_identity ||
-            record.request_digest != *request_digest) {
-            return std::unexpected(failure(
-                session_registry_error_code::idempotency_conflict,
-                "managed starting idempotency payload changed"
-            ));
-        }
-        return managed_lifecycle_from_wire(record);
-    }
-    const auto existing = state_->sessions.find(binding.session_id);
-    if (existing == state_->sessions.end()) {
-        return std::unexpected(
-            failure(session_registry_error_code::not_found, "session was not found")
-        );
-    }
-    const auto& prior = state_->records[existing->second];
-    if (prior.state != "preparing" || prior.session_id != binding.session_id ||
-        prior.controller_plan_digest != binding.controller_plan_digest ||
-        prior.plan_content_digest != binding.plan_content_digest ||
-        prior.authorization_id != binding.authorization_id ||
-        prior.authorization_expires_at_ms <= now_ms || prior.expires_at_ms <= now_ms) {
-        return std::unexpected(failure(
-            session_registry_error_code::invalid_authorization,
-            "managed execution commitment does not bind the current authorized session"
-        ));
-    }
-    auto launch = state_->validator->resolve_runtime_launch_json(prior.canonical_plan_json, now_ms);
-    if (!launch || launch->requires_direct_write_approval) {
-        return std::unexpected(failure(
-            launch ? session_registry_error_code::invalid_authorization
-                   : session_registry_error_code::invalid_plan,
-            "stored session plan is not eligible for managed start"
-        ));
-    }
-    if (state_->records.size() >= max_records) {
-        return std::unexpected(
-            failure(session_registry_error_code::capacity, "session registry capacity exhausted")
-        );
-    }
-    wire::persisted_session record{
-        .schema_version = 1,
-        .sequence = static_cast<std::uint64_t>(state_->records.size()) + 1U,
-        .operation = "mark_managed_starting",
-        .idempotency_key = std::string{idempotency_key},
-        .session_id = prior.session_id,
-        .controller_plan_digest = prior.controller_plan_digest,
-        .request_digest = std::move(*request_digest),
-        .plan_content_digest = prior.plan_content_digest,
-        .state = "starting",
-        .policy_revision = prior.policy_revision,
-        .expires_at_ms = prior.expires_at_ms,
-        .created_at_ms = prior.created_at_ms,
-        .authorization_id = prior.authorization_id,
-        .authorized_at_ms = prior.authorized_at_ms,
-        .authorization_expires_at_ms = prior.authorization_expires_at_ms,
-        .launch_profile_digest = binding.profile_digest,
-        .starting_at_ms = now_ms,
-        .running_at_ms = 0,
-        .stopping_at_ms = 0,
-        .process_identity_schema_version = 0,
-        .process_pid = 0,
-        .process_boot_id = {},
-        .process_start_time_ticks = 0,
-        .process_cgroup_device = 0,
-        .process_cgroup_inode = 0,
-        .process_cgroup_path_digest = {},
-        .cgroup_identity = std::nullopt,
-        .filesystem_identity = std::nullopt,
-        .managed_runtime_identity = binding.runtime_identity,
-        .failure_code = {},
-        .finished_at_ms = 0,
-        .receipt_started_at_ms = 0,
-        .receipt_key_id = {},
-        .receipt_sequence = 0,
-        .receipt_digest = {},
-        .receipt_previous_hmac = {},
-        .receipt_hmac = {},
-        .termination_cause = {},
-        .exit_code = std::nullopt,
-        .canonical_plan_json = prior.canonical_plan_json,
-        .previous_hash = state_->records.empty() ? std::string(digest_hex_bytes, '0')
-                                                 : state_->records.back().this_hash,
-        .this_hash = {},
-        .observation_intent = std::nullopt,
-    };
-    auto appended = append_record_locked(*state_, std::move(record));
-    if (!appended) {
-        return std::unexpected(appended.error());
-    }
-    return managed_lifecycle_from_wire(state_->records.back());
+    return commit_managed_transition_locked<managed_session_lifecycle_record>(
+        *state_,
+        binding.session_id,
+        idempotency_key,
+        "managed starting idempotency payload changed",
+        [&](const wire::persisted_session& record) {
+            return record.operation == "mark_managed_starting" &&
+                   matches_prior_execution(
+                       record,
+                       binding.session_id,
+                       binding.controller_plan_digest,
+                       binding.plan_content_digest,
+                       binding.authorization_id,
+                       binding.profile_digest
+                   ) &&
+                   record.managed_runtime_identity == binding.runtime_identity &&
+                   record.request_digest == *request_digest;
+        },
+        [&](const wire::persisted_session& prior)
+            -> session_registry_result<wire::persisted_session> {
+            if (prior.state != "preparing" ||
+                !matches_prior_authorization(
+                    prior,
+                    binding.session_id,
+                    binding.controller_plan_digest,
+                    binding.plan_content_digest,
+                    binding.authorization_id
+                ) ||
+                prior.authorization_expires_at_ms <= now_ms || prior.expires_at_ms <= now_ms) {
+                return std::unexpected(failure(
+                    session_registry_error_code::invalid_authorization,
+                    "managed execution commitment does not bind the current authorized session"
+                ));
+            }
+            auto launch =
+                state_->validator->resolve_runtime_launch_json(prior.canonical_plan_json, now_ms);
+            if (!launch || launch->requires_direct_write_approval) {
+                return std::unexpected(failure(
+                    launch ? session_registry_error_code::invalid_authorization
+                           : session_registry_error_code::invalid_plan,
+                    "stored session plan is not eligible for managed start"
+                ));
+            }
+            auto record = next_record_from_prior(
+                *state_,
+                prior,
+                "mark_managed_starting",
+                idempotency_key,
+                std::move(*request_digest),
+                "starting"
+            );
+            record.launch_profile_digest = binding.profile_digest;
+            record.starting_at_ms = now_ms;
+            record.cgroup_identity = std::nullopt;
+            record.filesystem_identity = std::nullopt;
+            record.managed_runtime_identity = binding.runtime_identity;
+            return record;
+        },
+        managed_lifecycle_from_wire
+    );
 }
 
 auto session_registry::mark_managed_running(
@@ -1649,12 +1557,17 @@ auto session_registry::mark_managed_running(
     std::string_view idempotency_key,
     std::uint64_t now_ms
 ) -> session_registry_result<managed_session_lifecycle_record> {
-    if (running.schema_version != 1 || !valid_identifier(running.session_id) ||
-        !valid_digest(running.controller_plan_digest) ||
-        !valid_digest(running.plan_content_digest) || !valid_identifier(running.authorization_id) ||
-        !valid_digest(running.profile_digest) ||
-        !valid_managed_runtime_identity(running.runtime_identity) ||
-        !valid_identifier(idempotency_key) || now_ms == 0) {
+    if (!valid_commitment_envelope(
+            running.schema_version,
+            running.session_id,
+            running.controller_plan_digest,
+            running.plan_content_digest,
+            running.authorization_id,
+            running.profile_digest,
+            idempotency_key,
+            now_ms
+        ) ||
+        !valid_managed_runtime_identity(running.runtime_identity)) {
         return std::unexpected(failure(
             session_registry_error_code::invalid_request,
             "invalid managed session running commitment"
@@ -1673,74 +1586,65 @@ auto session_registry::mark_managed_running(
     if (!request_digest) {
         return std::unexpected(storage_failure(request_digest.error()));
     }
-    const std::scoped_lock lock{state_->mutex};
-    if (state_->poisoned || !verify_identity(*state_)) {
-        return std::unexpected(storage_failure("session registry is poisoned"));
-    }
-    if (const auto replay = state_->requests.find(idempotency_key);
-        replay != state_->requests.end()) {
-        const auto& record = state_->records[replay->second];
-        if (record.operation != "mark_managed_running" || record.session_id != running.session_id ||
-            record.controller_plan_digest != running.controller_plan_digest ||
-            record.plan_content_digest != running.plan_content_digest ||
-            record.authorization_id != running.authorization_id ||
-            record.launch_profile_digest != running.profile_digest ||
-            record.managed_runtime_identity != running.runtime_identity ||
-            record.request_digest != *request_digest) {
-            return std::unexpected(failure(
-                session_registry_error_code::idempotency_conflict,
-                "managed running idempotency payload changed"
-            ));
-        }
-        return managed_lifecycle_from_wire(record);
-    }
-    const auto existing = state_->sessions.find(running.session_id);
-    if (existing == state_->sessions.end()) {
-        return std::unexpected(
-            failure(session_registry_error_code::not_found, "session was not found")
-        );
-    }
-    const auto& prior = state_->records[existing->second];
-    if (prior.state != "starting" || prior.session_id != running.session_id ||
-        prior.controller_plan_digest != running.controller_plan_digest ||
-        prior.plan_content_digest != running.plan_content_digest ||
-        prior.authorization_id != running.authorization_id ||
-        prior.launch_profile_digest != running.profile_digest ||
-        prior.managed_runtime_identity != running.runtime_identity ||
-        now_ms < prior.starting_at_ms || now_ms >= prior.authorization_expires_at_ms ||
-        now_ms >= prior.expires_at_ms) {
-        return std::unexpected(failure(
-            session_registry_error_code::invalid_authorization,
-            "managed running commitment does not bind the current authorized session"
-        ));
-    }
-    auto launch = state_->validator->resolve_runtime_launch_json(prior.canonical_plan_json, now_ms);
-    if (!launch || launch->requires_direct_write_approval) {
-        return std::unexpected(failure(
-            launch ? session_registry_error_code::invalid_authorization
-                   : session_registry_error_code::invalid_plan,
-            "stored session plan is not eligible before managed child release"
-        ));
-    }
-    if (state_->records.size() >= max_records) {
-        return std::unexpected(
-            failure(session_registry_error_code::capacity, "session registry capacity exhausted")
-        );
-    }
-    wire::persisted_session record = prior;
-    record.sequence = static_cast<std::uint64_t>(state_->records.size()) + 1U;
-    record.operation = "mark_managed_running";
-    record.idempotency_key = std::string{idempotency_key};
-    record.request_digest = std::move(*request_digest);
-    record.state = "running";
-    record.running_at_ms = now_ms;
-    record.previous_hash = state_->records.back().this_hash;
-    record.this_hash.clear();
-    auto appended = append_record_locked(*state_, std::move(record));
-    if (!appended) {
-        return std::unexpected(appended.error());
-    }
-    return managed_lifecycle_from_wire(state_->records.back());
+    return commit_managed_transition_locked<managed_session_lifecycle_record>(
+        *state_,
+        running.session_id,
+        idempotency_key,
+        "managed running idempotency payload changed",
+        [&](const wire::persisted_session& record) {
+            return record.operation == "mark_managed_running" &&
+                   matches_prior_execution(
+                       record,
+                       running.session_id,
+                       running.controller_plan_digest,
+                       running.plan_content_digest,
+                       running.authorization_id,
+                       running.profile_digest
+                   ) &&
+                   record.managed_runtime_identity == running.runtime_identity &&
+                   record.request_digest == *request_digest;
+        },
+        [&](const wire::persisted_session& prior)
+            -> session_registry_result<wire::persisted_session> {
+            if (prior.state != "starting" ||
+                !matches_prior_execution(
+                    prior,
+                    running.session_id,
+                    running.controller_plan_digest,
+                    running.plan_content_digest,
+                    running.authorization_id,
+                    running.profile_digest
+                ) ||
+                prior.managed_runtime_identity != running.runtime_identity ||
+                now_ms < prior.starting_at_ms || now_ms >= prior.authorization_expires_at_ms ||
+                now_ms >= prior.expires_at_ms) {
+                return std::unexpected(failure(
+                    session_registry_error_code::invalid_authorization,
+                    "managed running commitment does not bind the current authorized session"
+                ));
+            }
+            auto launch =
+                state_->validator->resolve_runtime_launch_json(prior.canonical_plan_json, now_ms);
+            if (!launch || launch->requires_direct_write_approval) {
+                return std::unexpected(failure(
+                    launch ? session_registry_error_code::invalid_authorization
+                           : session_registry_error_code::invalid_plan,
+                    "stored session plan is not eligible before managed child release"
+                ));
+            }
+            auto record = next_record_from_prior(
+                *state_,
+                prior,
+                "mark_managed_running",
+                idempotency_key,
+                std::move(*request_digest),
+                "running"
+            );
+            record.running_at_ms = now_ms;
+            return record;
+        },
+        managed_lifecycle_from_wire
+    );
 }
 
 auto session_registry::mark_managed_stopping(
@@ -1748,12 +1652,17 @@ auto session_registry::mark_managed_stopping(
     std::string_view idempotency_key,
     std::uint64_t now_ms
 ) -> session_registry_result<managed_session_lifecycle_record> {
-    if (running.schema_version != 1 || !valid_identifier(running.session_id) ||
-        !valid_digest(running.controller_plan_digest) ||
-        !valid_digest(running.plan_content_digest) || !valid_identifier(running.authorization_id) ||
-        !valid_digest(running.profile_digest) ||
-        !valid_managed_runtime_identity(running.runtime_identity) ||
-        !valid_identifier(idempotency_key) || now_ms == 0) {
+    if (!valid_commitment_envelope(
+            running.schema_version,
+            running.session_id,
+            running.controller_plan_digest,
+            running.plan_content_digest,
+            running.authorization_id,
+            running.profile_digest,
+            idempotency_key,
+            now_ms
+        ) ||
+        !valid_managed_runtime_identity(running.runtime_identity)) {
         return std::unexpected(failure(
             session_registry_error_code::invalid_request,
             "invalid managed session stopping commitment"
@@ -1764,66 +1673,55 @@ auto session_registry::mark_managed_stopping(
     if (!request_digest) {
         return std::unexpected(storage_failure(request_digest.error()));
     }
-    const std::scoped_lock lock{state_->mutex};
-    if (state_->poisoned || !verify_identity(*state_)) {
-        return std::unexpected(storage_failure("session registry is poisoned"));
-    }
-    if (const auto replay = state_->requests.find(idempotency_key);
-        replay != state_->requests.end()) {
-        const auto& record = state_->records[replay->second];
-        if (record.operation != "mark_managed_stopping" ||
-            record.session_id != running.session_id ||
-            record.controller_plan_digest != running.controller_plan_digest ||
-            record.plan_content_digest != running.plan_content_digest ||
-            record.authorization_id != running.authorization_id ||
-            record.launch_profile_digest != running.profile_digest ||
-            record.managed_runtime_identity != running.runtime_identity ||
-            record.request_digest != *request_digest) {
-            return std::unexpected(failure(
-                session_registry_error_code::idempotency_conflict,
-                "managed stopping idempotency payload changed"
-            ));
-        }
-        return managed_lifecycle_from_wire(record);
-    }
-    const auto existing = state_->sessions.find(running.session_id);
-    if (existing == state_->sessions.end()) {
-        return std::unexpected(
-            failure(session_registry_error_code::not_found, "session was not found")
-        );
-    }
-    const auto& prior = state_->records[existing->second];
-    if (prior.state != "running" || prior.session_id != running.session_id ||
-        prior.controller_plan_digest != running.controller_plan_digest ||
-        prior.plan_content_digest != running.plan_content_digest ||
-        prior.authorization_id != running.authorization_id ||
-        prior.launch_profile_digest != running.profile_digest ||
-        prior.managed_runtime_identity != running.runtime_identity ||
-        now_ms < prior.running_at_ms) {
-        return std::unexpected(failure(
-            session_registry_error_code::invalid_state,
-            "managed stopping commitment does not match the durable running session"
-        ));
-    }
-    if (state_->records.size() >= max_records) {
-        return std::unexpected(
-            failure(session_registry_error_code::capacity, "session registry capacity exhausted")
-        );
-    }
-    wire::persisted_session record = prior;
-    record.sequence = static_cast<std::uint64_t>(state_->records.size()) + 1U;
-    record.operation = "mark_managed_stopping";
-    record.idempotency_key = std::string{idempotency_key};
-    record.request_digest = std::move(*request_digest);
-    record.state = "stopping";
-    record.stopping_at_ms = now_ms;
-    record.previous_hash = state_->records.back().this_hash;
-    record.this_hash.clear();
-    auto appended = append_record_locked(*state_, std::move(record));
-    if (!appended) {
-        return std::unexpected(appended.error());
-    }
-    return managed_lifecycle_from_wire(state_->records.back());
+    return commit_managed_transition_locked<managed_session_lifecycle_record>(
+        *state_,
+        running.session_id,
+        idempotency_key,
+        "managed stopping idempotency payload changed",
+        [&](const wire::persisted_session& record) {
+            return record.operation == "mark_managed_stopping" &&
+                   matches_prior_execution(
+                       record,
+                       running.session_id,
+                       running.controller_plan_digest,
+                       running.plan_content_digest,
+                       running.authorization_id,
+                       running.profile_digest
+                   ) &&
+                   record.managed_runtime_identity == running.runtime_identity &&
+                   record.request_digest == *request_digest;
+        },
+        [&](const wire::persisted_session& prior)
+            -> session_registry_result<wire::persisted_session> {
+            if (prior.state != "running" ||
+                !matches_prior_execution(
+                    prior,
+                    running.session_id,
+                    running.controller_plan_digest,
+                    running.plan_content_digest,
+                    running.authorization_id,
+                    running.profile_digest
+                ) ||
+                prior.managed_runtime_identity != running.runtime_identity ||
+                now_ms < prior.running_at_ms) {
+                return std::unexpected(failure(
+                    session_registry_error_code::invalid_state,
+                    "managed stopping commitment does not match the durable running session"
+                ));
+            }
+            auto record = next_record_from_prior(
+                *state_,
+                prior,
+                "mark_managed_stopping",
+                idempotency_key,
+                std::move(*request_digest),
+                "stopping"
+            );
+            record.stopping_at_ms = now_ms;
+            return record;
+        },
+        managed_lifecycle_from_wire
+    );
 }
 
 auto session_registry::mark_managed_exited(
@@ -1833,15 +1731,20 @@ auto session_registry::mark_managed_exited(
 ) -> session_registry_result<managed_session_exited_record> {
     const auto termination_name = termination_cause_name(terminal.receipt.termination_cause);
     auto receipt_digest = container::resource_enforcement_receipt_digest(terminal.receipt);
-    if (terminal.schema_version != 1 || terminal.sequence == 0 || !valid_digest(terminal.key_id) ||
-        !valid_identifier(terminal.session_id) || !valid_digest(terminal.controller_plan_digest) ||
-        terminal.receipt.schema_version != 1 || !valid_digest(terminal.receipt.profile_digest) ||
-        !valid_digest(terminal.receipt_digest) || !valid_digest(terminal.previous_hmac) ||
-        !valid_digest(terminal.this_hmac) || termination_name.empty() ||
-        terminal.receipt.started_at_ms == 0 ||
-        terminal.receipt.finished_at_ms < terminal.receipt.started_at_ms ||
-        !valid_identifier(idempotency_key) || !receipt_digest ||
-        *receipt_digest != terminal.receipt_digest) {
+    if (!valid_terminal_envelope_header(
+            terminal.schema_version,
+            terminal.sequence,
+            terminal.key_id,
+            terminal.session_id,
+            terminal.controller_plan_digest,
+            terminal.receipt,
+            terminal.receipt_digest,
+            terminal.previous_hmac,
+            terminal.this_hmac,
+            termination_name,
+            idempotency_key,
+            receipt_digest
+        )) {
         return std::unexpected(failure(
             session_registry_error_code::invalid_request,
             "invalid authenticated managed session terminal envelope"
@@ -1861,72 +1764,56 @@ auto session_registry::mark_managed_exited(
     if (!request_digest) {
         return std::unexpected(storage_failure(request_digest.error()));
     }
-    const std::scoped_lock lock{state_->mutex};
-    if (state_->poisoned || !verify_identity(*state_)) {
-        return std::unexpected(storage_failure("session registry is poisoned"));
-    }
-    if (const auto replay = state_->requests.find(idempotency_key);
-        replay != state_->requests.end()) {
-        const auto& record = state_->records[replay->second];
-        if (record.operation != "mark_managed_exited" || record.session_id != terminal.session_id ||
-            record.controller_plan_digest != terminal.controller_plan_digest ||
-            record.launch_profile_digest != terminal.receipt.profile_digest ||
-            record.receipt_sequence != terminal.sequence ||
-            record.receipt_digest != terminal.receipt_digest ||
-            record.receipt_hmac != terminal.this_hmac || record.request_digest != *request_digest) {
-            return std::unexpected(failure(
-                session_registry_error_code::idempotency_conflict,
-                "managed terminal idempotency payload changed"
-            ));
-        }
-        return managed_exited_from_wire(record);
-    }
-    const auto existing = state_->sessions.find(terminal.session_id);
-    if (existing == state_->sessions.end()) {
-        return std::unexpected(
-            failure(session_registry_error_code::not_found, "session was not found")
-        );
-    }
-    const auto& prior = state_->records[existing->second];
-    if ((prior.state != "running" && prior.state != "stopping") ||
-        !prior.managed_runtime_identity || prior.session_id != terminal.session_id ||
-        prior.controller_plan_digest != terminal.controller_plan_digest ||
-        prior.launch_profile_digest != terminal.receipt.profile_digest ||
-        terminal.receipt.started_at_ms > prior.running_at_ms ||
-        terminal.receipt.finished_at_ms <
-            (prior.state == "stopping" ? prior.stopping_at_ms : prior.running_at_ms)) {
-        return std::unexpected(failure(
-            session_registry_error_code::invalid_state,
-            "managed terminal envelope does not match the durable running session"
-        ));
-    }
-    if (state_->records.size() >= max_records) {
-        return std::unexpected(
-            failure(session_registry_error_code::capacity, "session registry capacity exhausted")
-        );
-    }
-    wire::persisted_session record = prior;
-    record.sequence = static_cast<std::uint64_t>(state_->records.size()) + 1U;
-    record.operation = "mark_managed_exited";
-    record.idempotency_key = std::string{idempotency_key};
-    record.request_digest = std::move(*request_digest);
-    record.state = "exited";
-    record.finished_at_ms = terminal.receipt.finished_at_ms;
-    record.receipt_started_at_ms = terminal.receipt.started_at_ms;
-    record.receipt_key_id = terminal.key_id;
-    record.receipt_sequence = terminal.sequence;
-    record.receipt_digest = terminal.receipt_digest;
-    record.receipt_previous_hmac = terminal.previous_hmac;
-    record.receipt_hmac = terminal.this_hmac;
-    record.termination_cause = std::string{termination_name};
-    record.exit_code = terminal.receipt.exit_code;
-    record.previous_hash = state_->records.back().this_hash;
-    record.this_hash.clear();
-    auto appended = append_record_locked(*state_, std::move(record));
-    if (!appended) {
-        return std::unexpected(appended.error());
-    }
-    return managed_exited_from_wire(state_->records.back());
+    return commit_managed_transition_locked<managed_session_exited_record>(
+        *state_,
+        terminal.session_id,
+        idempotency_key,
+        "managed terminal idempotency payload changed",
+        [&](const wire::persisted_session& record) {
+            return record.operation == "mark_managed_exited" &&
+                   record.session_id == terminal.session_id &&
+                   record.controller_plan_digest == terminal.controller_plan_digest &&
+                   record.launch_profile_digest == terminal.receipt.profile_digest &&
+                   record.receipt_sequence == terminal.sequence &&
+                   record.receipt_digest == terminal.receipt_digest &&
+                   record.receipt_hmac == terminal.this_hmac &&
+                   record.request_digest == *request_digest;
+        },
+        [&](const wire::persisted_session& prior)
+            -> session_registry_result<wire::persisted_session> {
+            if ((prior.state != "running" && prior.state != "stopping") ||
+                !prior.managed_runtime_identity || prior.session_id != terminal.session_id ||
+                prior.controller_plan_digest != terminal.controller_plan_digest ||
+                prior.launch_profile_digest != terminal.receipt.profile_digest ||
+                terminal.receipt.started_at_ms > prior.running_at_ms ||
+                terminal.receipt.finished_at_ms < latest_lifecycle_timestamp(prior)) {
+                return std::unexpected(failure(
+                    session_registry_error_code::invalid_state,
+                    "managed terminal envelope does not match the durable running session"
+                ));
+            }
+            auto record = next_record_from_prior(
+                *state_,
+                prior,
+                "mark_managed_exited",
+                idempotency_key,
+                std::move(*request_digest),
+                "exited"
+            );
+            attach_terminal_receipt(
+                record,
+                terminal.sequence,
+                terminal.key_id,
+                terminal.receipt_digest,
+                terminal.previous_hmac,
+                terminal.this_hmac,
+                terminal.receipt,
+                termination_name
+            );
+            return record;
+        },
+        managed_exited_from_wire
+    );
 }
 
 auto session_registry::mark_managed_failed(
@@ -1935,13 +1822,17 @@ auto session_registry::mark_managed_failed(
     std::uint64_t now_ms
 ) -> session_registry_result<managed_session_failed_record> {
     const auto failure_name = failure_code_name(failure_commitment.code);
-    if (failure_commitment.schema_version != 1 ||
-        !valid_identifier(failure_commitment.session_id) ||
-        !valid_digest(failure_commitment.controller_plan_digest) ||
-        !valid_digest(failure_commitment.plan_content_digest) ||
-        !valid_identifier(failure_commitment.authorization_id) ||
-        !valid_digest(failure_commitment.profile_digest) || !valid_identifier(idempotency_key) ||
-        now_ms == 0 || !failure_code_from_wire(failure_name)) {
+    if (!valid_commitment_envelope(
+            failure_commitment.schema_version,
+            failure_commitment.session_id,
+            failure_commitment.controller_plan_digest,
+            failure_commitment.plan_content_digest,
+            failure_commitment.authorization_id,
+            failure_commitment.profile_digest,
+            idempotency_key,
+            now_ms
+        ) ||
+        !failure_code_from_wire(failure_name)) {
         return std::unexpected(failure(
             session_registry_error_code::invalid_request,
             "invalid managed session failure commitment"
@@ -1951,92 +1842,65 @@ auto session_registry::mark_managed_failed(
     if (!request_digest) {
         return std::unexpected(storage_failure(request_digest.error()));
     }
-    const std::scoped_lock lock{state_->mutex};
-    if (state_->poisoned || !verify_identity(*state_)) {
-        return std::unexpected(storage_failure("session registry is poisoned"));
-    }
-    if (const auto replay = state_->requests.find(idempotency_key);
-        replay != state_->requests.end()) {
-        const auto& record = state_->records[replay->second];
-        if (record.operation != "mark_managed_failed" ||
-            record.session_id != failure_commitment.session_id ||
-            record.controller_plan_digest != failure_commitment.controller_plan_digest ||
-            record.plan_content_digest != failure_commitment.plan_content_digest ||
-            record.authorization_id != failure_commitment.authorization_id ||
-            record.launch_profile_digest != failure_commitment.profile_digest ||
-            record.failure_code != failure_name || record.request_digest != *request_digest) {
-            return std::unexpected(failure(
-                session_registry_error_code::idempotency_conflict,
-                "managed failure idempotency payload changed"
-            ));
-        }
-        return managed_failed_from_wire(record);
-    }
-    const auto existing = state_->sessions.find(failure_commitment.session_id);
-    if (existing == state_->sessions.end()) {
-        return std::unexpected(
-            failure(session_registry_error_code::not_found, "session was not found")
-        );
-    }
-    const auto& prior = state_->records[existing->second];
-    if ((prior.state != "starting" && prior.state != "running" && prior.state != "stopping") ||
-        !prior.managed_runtime_identity ||
-        prior.controller_plan_digest != failure_commitment.controller_plan_digest ||
-        prior.plan_content_digest != failure_commitment.plan_content_digest ||
-        prior.authorization_id != failure_commitment.authorization_id ||
-        prior.launch_profile_digest != failure_commitment.profile_digest ||
-        now_ms < (prior.state == "stopping"
-                      ? prior.stopping_at_ms
-                      : (prior.state == "running" ? prior.running_at_ms : prior.starting_at_ms)) ||
-        ((prior.state == "running" || prior.state == "stopping") &&
-         failure_commitment.code != session_failure_code::supervisor_error &&
-         failure_commitment.code != session_failure_code::recovered_without_process &&
-         failure_commitment.code != session_failure_code::recovered_terminated)) {
-        return std::unexpected(failure(
-            session_registry_error_code::invalid_state,
-            "managed failure commitment does not match the durable session"
-        ));
-    }
-    if (state_->records.size() >= max_records) {
-        return std::unexpected(
-            failure(session_registry_error_code::capacity, "session registry capacity exhausted")
-        );
-    }
-    wire::persisted_session record = prior;
-    record.sequence = static_cast<std::uint64_t>(state_->records.size()) + 1U;
-    record.operation = "mark_managed_failed";
-    record.idempotency_key = std::string{idempotency_key};
-    record.request_digest = std::move(*request_digest);
-    record.state = "failed";
-    record.failure_code = std::string{failure_name};
-    record.finished_at_ms = now_ms;
-    record.previous_hash = state_->records.back().this_hash;
-    record.this_hash.clear();
-    auto appended = append_record_locked(*state_, std::move(record));
-    if (!appended) {
-        return std::unexpected(appended.error());
-    }
-    return managed_failed_from_wire(state_->records.back());
+    return commit_managed_transition_locked<managed_session_failed_record>(
+        *state_,
+        failure_commitment.session_id,
+        idempotency_key,
+        "managed failure idempotency payload changed",
+        [&](const wire::persisted_session& record) {
+            return record.operation == "mark_managed_failed" &&
+                   matches_prior_execution(
+                       record,
+                       failure_commitment.session_id,
+                       failure_commitment.controller_plan_digest,
+                       failure_commitment.plan_content_digest,
+                       failure_commitment.authorization_id,
+                       failure_commitment.profile_digest
+                   ) &&
+                   record.failure_code == failure_name && record.request_digest == *request_digest;
+        },
+        [&](const wire::persisted_session& prior)
+            -> session_registry_result<wire::persisted_session> {
+            if ((prior.state != "starting" && prior.state != "running" &&
+                 prior.state != "stopping") ||
+                !prior.managed_runtime_identity ||
+                !matches_prior_execution(
+                    prior,
+                    failure_commitment.session_id,
+                    failure_commitment.controller_plan_digest,
+                    failure_commitment.plan_content_digest,
+                    failure_commitment.authorization_id,
+                    failure_commitment.profile_digest
+                ) ||
+                now_ms < latest_lifecycle_timestamp(prior) ||
+                ((prior.state == "running" || prior.state == "stopping") &&
+                 !valid_post_running_failure_code(failure_commitment.code))) {
+                return std::unexpected(failure(
+                    session_registry_error_code::invalid_state,
+                    "managed failure commitment does not match the durable session"
+                ));
+            }
+            auto record = next_record_from_prior(
+                *state_,
+                prior,
+                "mark_managed_failed",
+                idempotency_key,
+                std::move(*request_digest),
+                "failed"
+            );
+            record.failure_code = std::string{failure_name};
+            record.finished_at_ms = now_ms;
+            return record;
+        },
+        managed_failed_from_wire
+    );
 }
 
 auto session_registry::managed_lifecycle_status(std::string_view session_id) const
     -> session_registry_result<managed_session_lifecycle_record> {
-    if (!valid_identifier(session_id)) {
-        return std::unexpected(
-            failure(session_registry_error_code::invalid_request, "invalid session identity")
-        );
-    }
-    const std::scoped_lock lock{state_->mutex};
-    if (state_->poisoned || !verify_identity(*state_)) {
-        return std::unexpected(storage_failure("session registry is poisoned"));
-    }
-    const auto existing = state_->sessions.find(session_id);
-    if (existing == state_->sessions.end()) {
-        return std::unexpected(
-            failure(session_registry_error_code::not_found, "session was not found")
-        );
-    }
-    return managed_lifecycle_from_wire(state_->records[existing->second]);
+    return lookup_session_record<managed_session_lifecycle_record>(
+        *state_, session_id, managed_lifecycle_from_wire
+    );
 }
 
 auto session_registry::managed_recovery_candidates() const
@@ -2103,22 +1967,11 @@ auto session_registry::recovery_candidates() const
 
 auto session_registry::canonical_plan(std::string_view session_id) const
     -> session_registry_result<std::string> {
-    if (!valid_identifier(session_id)) {
-        return std::unexpected(
-            failure(session_registry_error_code::invalid_request, "invalid session identity")
-        );
-    }
-    const std::scoped_lock lock{state_->mutex};
-    if (state_->poisoned || !verify_identity(*state_)) {
-        return std::unexpected(storage_failure("session registry is poisoned"));
-    }
-    const auto existing = state_->sessions.find(session_id);
-    if (existing == state_->sessions.end()) {
-        return std::unexpected(
-            failure(session_registry_error_code::not_found, "session was not found")
-        );
-    }
-    return state_->records[existing->second].canonical_plan_json;
+    return lookup_session_record<std::string>(
+        *state_, session_id, [](const wire::persisted_session& record) {
+            return record.canonical_plan_json;
+        }
+    );
 }
 
 auto session_registry::enqueue_observation_intent(

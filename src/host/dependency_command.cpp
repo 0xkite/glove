@@ -1,5 +1,7 @@
 #include "dependency_command.hpp"
 
+#include "glove/detail/unique_fd.hpp"
+
 #include <fcntl.h>
 #include <poll.h>
 #include <spawn.h>
@@ -32,28 +34,7 @@ auto system_error(std::string_view operation, int code = errno) -> std::string {
     return std::string{operation} + ": " + std::error_code{code, std::generic_category()}.message();
 }
 
-class unique_fd {
-public:
-    explicit unique_fd(int descriptor) noexcept : descriptor_{descriptor} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-    unique_fd(unique_fd&&) = delete;
-    auto operator=(unique_fd&&) -> unique_fd& = delete;
-
-    ~unique_fd() { reset(); }
-
-    void reset() noexcept {
-        if (const int descriptor = std::exchange(descriptor_, -1); descriptor >= 0) {
-            (void)::close(descriptor);
-        }
-    }
-
-    [[nodiscard]] auto get() const noexcept -> int { return descriptor_; }
-
-private:
-    int descriptor_;
-};
+using glove::detail::unique_fd;
 
 struct spawn_configuration {
     posix_spawn_file_actions_t actions{};

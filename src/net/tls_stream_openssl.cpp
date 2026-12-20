@@ -1,3 +1,5 @@
+#include "glove/detail/unique_fd.hpp"
+
 #include "tls_peer_identity.hpp"
 #include "tls_stream.hpp"
 
@@ -43,36 +45,7 @@ struct ssl_deleter {
 using ssl_ctx_ptr = std::unique_ptr<SSL_CTX, ssl_ctx_deleter>;
 using ssl_ptr = std::unique_ptr<SSL, ssl_deleter>;
 
-class unique_fd {
-public:
-    explicit unique_fd(int fd = -1) noexcept : fd_{fd} {}
-
-    unique_fd(const unique_fd&) = delete;
-    unique_fd& operator=(const unique_fd&) = delete;
-
-    unique_fd(unique_fd&& other) noexcept : fd_{std::exchange(other.fd_, -1)} {}
-
-    unique_fd& operator=(unique_fd&& other) noexcept {
-        if (this != &other) {
-            reset(std::exchange(other.fd_, -1));
-        }
-        return *this;
-    }
-
-    ~unique_fd() { reset(); }
-
-    [[nodiscard]] auto get() const noexcept -> int { return fd_; }
-
-    void reset(int fd = -1) noexcept {
-        if (fd_ >= 0) {
-            ::close(fd_);
-        }
-        fd_ = fd;
-    }
-
-private:
-    int fd_;
-};
+using glove::detail::unique_fd;
 
 // OpenSSL's socket BIO writes with plain write(2), so a provider that resets
 // the connection would raise SIGPIPE, whose default action terminates the

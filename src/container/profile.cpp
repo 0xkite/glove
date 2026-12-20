@@ -1,6 +1,7 @@
 #include "glove/container/profile.hpp"
 
 #include "glove/container/system_services.hpp"
+#include "glove/detail/identifier_grammar.hpp"
 
 #include "sandbox_denial_log.hpp"
 
@@ -257,9 +258,7 @@ auto valid_bounded_identifier(std::string_view value) -> bool {
 }
 
 auto valid_digest(std::string_view value) -> bool {
-    return value.size() == 64 && std::all_of(value.begin(), value.end(), [](char c) {
-               return std::isdigit(static_cast<unsigned char>(c)) || (c >= 'a' && c <= 'f');
-           });
+    return glove::detail::valid_hex_sha256(value);
 }
 
 auto covered_by(const std::vector<fs_rule>& rules, const std::string& path, bool needs_write)

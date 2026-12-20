@@ -1,5 +1,6 @@
 #include "linux_session_preparation.hpp"
 
+#include "glove/detail/identifier_grammar.hpp"
 #include "glove/supervisor/linux_session_filesystem.hpp"
 #include "glove/supervisor/native_skill_runtime_adapter.hpp"
 
@@ -40,10 +41,7 @@ auto valid_identifier(std::string_view value) -> bool {
 }
 
 auto valid_digest(std::string_view value) -> bool {
-    return value.size() == 64 && std::ranges::all_of(value, [](char value_character) {
-               return (value_character >= '0' && value_character <= '9') ||
-                      (value_character >= 'a' && value_character <= 'f');
-           });
+    return glove::detail::valid_hex_sha256(value);
 }
 
 auto convert_limits(const supervisor::resource_limits& limits) -> container::resource_limits {

@@ -1,6 +1,7 @@
 #include "glove/host/config.hpp"
 
 #include "glove/container/image_identity.hpp"
+#include "glove/detail/unique_fd.hpp"
 #include "glove/host/remote_backend.hpp"
 
 #include "config_codec.hpp"
@@ -102,26 +103,7 @@ using config_wire_types::sage_guest_wire;
 constexpr glz::opts strict_read_options{.error_on_unknown_keys = true};
 constexpr std::uint64_t max_config_bytes = std::uint64_t{1024} * 1024U;
 
-class unique_fd {
-public:
-    explicit unique_fd(int descriptor = -1) noexcept : descriptor_{descriptor} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-    unique_fd(unique_fd&&) = delete;
-    auto operator=(unique_fd&&) -> unique_fd& = delete;
-
-    ~unique_fd() {
-        if (descriptor_ >= 0) {
-            (void)::close(descriptor_);
-        }
-    }
-
-    [[nodiscard]] auto get() const noexcept -> int { return descriptor_; }
-
-private:
-    int descriptor_ = -1;
-};
+using glove::detail::unique_fd;
 
 auto system_error(std::string_view operation, int error_number = errno) -> std::string {
     return std::string{operation} + ": " +

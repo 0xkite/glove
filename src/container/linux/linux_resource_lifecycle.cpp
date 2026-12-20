@@ -1,5 +1,7 @@
 #include "linux_resource_lifecycle.hpp"
 
+#include "glove/detail/identifier_grammar.hpp"
+
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -52,10 +54,7 @@ public:
 };
 
 auto valid_digest(std::string_view value) -> bool {
-    return value.size() == 64U && std::ranges::all_of(value, [](char character) {
-               return std::isdigit(static_cast<unsigned char>(character)) != 0 ||
-                      (character >= 'a' && character <= 'f');
-           });
+    return glove::detail::valid_hex_sha256(value);
 }
 
 auto valid_stream_alias(std::string_view value) -> bool {

@@ -2,6 +2,7 @@
 
 #include "glove/audit/event.hpp"
 #include "glove/control/receipt_audit_protocol.hpp"
+#include "glove/detail/unique_fd.hpp"
 
 #include "receipt_audit_unix_server_detail.hpp"
 #include "receipt_wire.hpp"
@@ -39,35 +40,7 @@ namespace {
 constexpr std::uint64_t max_secret_file_bytes = 128U;
 constexpr std::uint64_t max_io_timeout_ms = 60'000U;
 
-class unique_fd {
-public:
-    explicit unique_fd(int descriptor = -1) noexcept : descriptor_{descriptor} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-
-    unique_fd(unique_fd&& other) noexcept : descriptor_{std::exchange(other.descriptor_, -1)} {}
-
-    auto operator=(unique_fd&&) -> unique_fd& = delete;
-
-    ~unique_fd() {
-        if (descriptor_ >= 0) {
-            (void)::close(descriptor_);
-        }
-    }
-
-    [[nodiscard]] auto get() const noexcept -> int { return descriptor_; }
-
-    void reset(int descriptor) noexcept {
-        if (descriptor_ >= 0) {
-            (void)::close(descriptor_);
-        }
-        descriptor_ = descriptor;
-    }
-
-private:
-    int descriptor_ = -1;
-};
+using glove::detail::unique_fd;
 
 void wipe(std::string& value) noexcept {
     if (value.empty()) {
