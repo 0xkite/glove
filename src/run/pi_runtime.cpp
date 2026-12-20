@@ -1,6 +1,7 @@
 #include "glove/run/pi_runtime.hpp"
 
 #include "glove/detail/descriptor_acl.hpp"
+#include "glove/detail/unique_fd.hpp"
 
 #include "../host/runtime_snapshot.hpp"
 #include "pi_runtime_internal.hpp"
@@ -59,28 +60,7 @@ auto system_error(std::string_view operation, int code = errno) -> std::string {
     return std::string{operation} + ": " + std::error_code{code, std::generic_category()}.message();
 }
 
-class unique_fd {
-public:
-    explicit unique_fd(int descriptor = -1) noexcept : descriptor_{descriptor} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-
-    unique_fd(unique_fd&& other) noexcept : descriptor_{std::exchange(other.descriptor_, -1)} {}
-
-    auto operator=(unique_fd&&) -> unique_fd& = delete;
-
-    ~unique_fd() {
-        if (descriptor_ >= 0) {
-            (void)::close(descriptor_);
-        }
-    }
-
-    [[nodiscard]] auto get() const noexcept -> int { return descriptor_; }
-
-private:
-    int descriptor_;
-};
+using glove::detail::unique_fd;
 
 auto same_identity(const struct stat& before, const struct stat& after) noexcept -> bool {
     return before.st_dev == after.st_dev && before.st_ino == after.st_ino &&

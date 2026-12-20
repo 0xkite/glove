@@ -1,5 +1,6 @@
 #include "glove/supervisor/change_apply_exchange.hpp"
 
+#include "glove/detail/unique_fd.hpp"
 #include "glove/supervisor/change_apply_recovery.hpp"
 
 #include <fcntl.h>
@@ -34,39 +35,7 @@ namespace {
 constexpr unsigned int max_copy_depth = 64U;
 constexpr std::size_t max_copy_entries = 100'000U;
 
-class unique_fd {
-public:
-    explicit unique_fd(int descriptor = -1) noexcept : descriptor_{descriptor} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-
-    unique_fd(unique_fd&& other) noexcept : descriptor_{std::exchange(other.descriptor_, -1)} {}
-
-    auto operator=(unique_fd&& other) noexcept -> unique_fd& {
-        if (this != &other) {
-            reset();
-            descriptor_ = std::exchange(other.descriptor_, -1);
-        }
-        return *this;
-    }
-
-    ~unique_fd() { reset(); }
-
-    [[nodiscard]] auto get() const noexcept -> int { return descriptor_; }
-
-    [[nodiscard]] auto release() noexcept -> int { return std::exchange(descriptor_, -1); }
-
-private:
-    void reset() noexcept {
-        if (descriptor_ >= 0) {
-            (void)::close(descriptor_);
-            descriptor_ = -1;
-        }
-    }
-
-    int descriptor_ = -1;
-};
+using glove::detail::unique_fd;
 
 class unique_directory {
 public:

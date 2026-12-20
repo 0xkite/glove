@@ -2,6 +2,8 @@
 
 #include "glove/container/digest.hpp"
 #include "glove/container/refinement_protocol.hpp"
+#include "glove/detail/identifier_grammar.hpp"
+#include "glove/detail/unique_fd.hpp"
 #include "glove/supervisor/native_skill_runtime_adapter.hpp"
 
 #include "../container/receipt_json.hpp"
@@ -211,26 +213,7 @@ auto read_untrusted_json(Value& value, std::string_view json) -> glz::error_ctx 
     return glz::read<Options>(value, parse_buffer);
 }
 
-class unique_fd {
-public:
-    explicit unique_fd(int descriptor = -1) noexcept : descriptor_{descriptor} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-    unique_fd(unique_fd&&) = delete;
-    auto operator=(unique_fd&&) -> unique_fd& = delete;
-
-    ~unique_fd() {
-        if (descriptor_ >= 0) {
-            (void)::close(descriptor_);
-        }
-    }
-
-    [[nodiscard]] auto get() const noexcept -> int { return descriptor_; }
-
-private:
-    int descriptor_ = -1;
-};
+using glove::detail::unique_fd;
 
 auto system_error(std::string_view operation, int error_number = errno) -> std::string {
     return std::string{operation} + ": " +
@@ -629,9 +612,7 @@ auto valid_identifier(std::string_view value) noexcept -> bool {
 }
 
 auto valid_digest(std::string_view value) noexcept -> bool {
-    return value.size() == 64U && std::ranges::all_of(value, [](unsigned char byte) {
-               return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f');
-           });
+    return glove::detail::valid_hex_sha256(value);
 }
 
 auto complete_limits(const resource_limits& limits) noexcept -> bool {

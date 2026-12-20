@@ -1,6 +1,8 @@
 #include "linux_process_identity.hpp"
 
 #include "glove/container/digest.hpp"
+#include "glove/detail/identifier_grammar.hpp"
+#include "glove/detail/unique_fd.hpp"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -28,39 +30,7 @@ namespace {
 
 constexpr std::size_t max_proc_file_bytes = 64U * 1024U;
 constexpr std::size_t max_cgroup_path_bytes = 4U * 1024U;
-constexpr std::size_t digest_hex_bytes = 64U;
-
-class unique_fd {
-public:
-    explicit unique_fd(int descriptor = -1) noexcept : descriptor_{descriptor} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-
-    unique_fd(unique_fd&& other) noexcept : descriptor_{std::exchange(other.descriptor_, -1)} {}
-
-    auto operator=(unique_fd&& other) noexcept -> unique_fd& {
-        if (this != &other) {
-            reset();
-            descriptor_ = std::exchange(other.descriptor_, -1);
-        }
-        return *this;
-    }
-
-    ~unique_fd() { reset(); }
-
-    [[nodiscard]] auto get() const noexcept -> int { return descriptor_; }
-
-    void reset(int descriptor = -1) noexcept {
-        if (descriptor_ >= 0) {
-            (void)::close(descriptor_);
-        }
-        descriptor_ = descriptor;
-    }
-
-private:
-    int descriptor_ = -1;
-};
+using glove::detail::unique_fd;
 
 auto error_message(std::string_view operation, int error_number = errno) -> std::string {
     return std::string{operation} + ": " +
@@ -122,9 +92,7 @@ auto valid_boot_id(std::string_view value) noexcept -> bool {
 }
 
 auto valid_digest(std::string_view value) noexcept -> bool {
-    return value.size() == digest_hex_bytes && std::ranges::all_of(value, [](unsigned char byte) {
-               return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f');
-           });
+    return glove::detail::valid_hex_sha256(value);
 }
 
 auto read_boot_id() -> std::expected<std::string, std::string> {

@@ -1,5 +1,7 @@
 #include "../../include/glove/control/remote_protocol.hpp"
 
+#include "glove/detail/identifier_grammar.hpp"
+
 #include "receipt_wire.hpp"
 
 #include <arpa/inet.h>
@@ -73,10 +75,7 @@ auto valid_identifier(std::string_view value) -> bool {
 }
 
 auto valid_digest(std::string_view value) -> bool {
-    return value.size() == 71U && value.starts_with("sha256:") &&
-           std::ranges::all_of(value.substr(7), [](char byte) {
-               return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f');
-           });
+    return glove::detail::valid_prefixed_sha256(value);
 }
 
 template<typename Value>

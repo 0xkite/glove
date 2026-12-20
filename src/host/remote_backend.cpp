@@ -1,5 +1,7 @@
 #include "../../include/glove/host/remote_backend.hpp"
 
+#include "glove/detail/unique_fd.hpp"
+
 #include "../../include/glove/container/digest.hpp"
 
 #include <fcntl.h>
@@ -25,28 +27,7 @@ constexpr std::string_view ed25519_algorithm = "ssh-ed25519";
 constexpr std::size_t ed25519_blob_bytes = 4U + 11U + 4U + 32U;
 constexpr std::size_t max_identity_bytes = std::size_t{1024} * 1024U;
 
-class unique_fd {
-public:
-    explicit unique_fd(int descriptor = -1) noexcept : descriptor_{descriptor} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-
-    unique_fd(unique_fd&& other) noexcept : descriptor_{std::exchange(other.descriptor_, -1)} {}
-
-    auto operator=(unique_fd&&) -> unique_fd& = delete;
-
-    ~unique_fd() {
-        if (descriptor_ >= 0) {
-            (void)::close(descriptor_);
-        }
-    }
-
-    [[nodiscard]] auto get() const noexcept -> int { return descriptor_; }
-
-private:
-    int descriptor_ = -1;
-};
+using glove::detail::unique_fd;
 
 auto system_error(std::string_view operation, int error_number = errno) -> std::string {
     return std::string{operation} + ": " +

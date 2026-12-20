@@ -1,6 +1,7 @@
 #include "glove/supervisor/library_bundle.hpp"
 
 #include "glove/container/digest.hpp"
+#include "glove/detail/identifier_grammar.hpp"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -27,15 +28,7 @@ auto system_error(std::string_view operation) -> std::string {
 }
 
 auto valid_digest(std::string_view digest) -> bool {
-    if (digest.size() != 64U) {
-        return false;
-    }
-    for (const char character : digest) {
-        if (!((character >= '0' && character <= '9') || (character >= 'a' && character <= 'f'))) {
-            return false;
-        }
-    }
-    return true;
+    return glove::detail::valid_hex_sha256(digest);
 }
 
 auto same_change_times(const struct stat& left, const struct stat& right) -> bool {

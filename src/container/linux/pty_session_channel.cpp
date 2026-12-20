@@ -1,5 +1,7 @@
 #include "pty_session_channel.hpp"
 
+#include "glove/detail/unique_fd.hpp"
+
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/ioctl.h>
@@ -28,31 +30,7 @@ constexpr std::uint64_t max_io_timeout_ms = 30'000;
 constexpr std::uint16_t max_terminal_dimension = 4'096;
 constexpr std::size_t read_chunk_bytes = 4'096;
 
-class unique_fd {
-public:
-    explicit unique_fd(int descriptor = -1) noexcept : descriptor_{descriptor} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-
-    unique_fd(unique_fd&& other) noexcept : descriptor_{std::exchange(other.descriptor_, -1)} {}
-
-    ~unique_fd() { reset(); }
-
-    [[nodiscard]] auto get() const noexcept -> int { return descriptor_; }
-
-    [[nodiscard]] auto release() noexcept -> int { return std::exchange(descriptor_, -1); }
-
-    void reset() noexcept {
-        if (descriptor_ >= 0) {
-            static_cast<void>(::close(descriptor_));
-            descriptor_ = -1;
-        }
-    }
-
-private:
-    int descriptor_ = -1;
-};
+using glove::detail::unique_fd;
 
 auto error_message(std::string_view operation, int error_number = errno) -> std::string {
     return std::string{operation} + ": " +

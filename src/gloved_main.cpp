@@ -2,6 +2,7 @@
 #include "glove/control/receipt_audit_unix_server.hpp"
 #include "glove/control/session_registry.hpp"
 #include "glove/detail/descriptor_limit.hpp"
+#include "glove/detail/unique_fd.hpp"
 #include "glove/host/config.hpp"
 #include "glove/host/remote_backend.hpp"
 #include "glove/supervisor/library_bundle.hpp"
@@ -67,28 +68,7 @@ extern "C" void request_shutdown(int /*signal*/) noexcept {
     shutdown_requested = 1;
 }
 
-class unique_fd {
-public:
-    explicit unique_fd(int descriptor = -1) noexcept : descriptor_{descriptor} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-
-    unique_fd(unique_fd&& other) noexcept : descriptor_{std::exchange(other.descriptor_, -1)} {}
-
-    auto operator=(unique_fd&&) -> unique_fd& = delete;
-
-    ~unique_fd() {
-        if (descriptor_ >= 0) {
-            (void)::close(descriptor_);
-        }
-    }
-
-    [[nodiscard]] auto get() const noexcept -> int { return descriptor_; }
-
-private:
-    int descriptor_ = -1;
-};
+using glove::detail::unique_fd;
 
 template<typename Value, std::size_t Size> void wipe(std::array<Value, Size>& values) noexcept {
     volatile Value* bytes = values.data();

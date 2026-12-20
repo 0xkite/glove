@@ -1,5 +1,7 @@
 #include "cgroup_v2.hpp"
 
+#include "glove/detail/unique_fd.hpp"
+
 #include <fcntl.h>
 #include <linux/magic.h>
 #include <sched.h>
@@ -32,39 +34,7 @@ constexpr std::string_view required_controllers = "+cpu +memory +pids";
 constexpr std::string_view disabled_controllers = "-cpu -memory -pids";
 constexpr std::string_view systemd_delegate_subgroup = "glove-host";
 
-class unique_fd {
-public:
-    explicit unique_fd(int fd = -1) noexcept : fd_{fd} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-
-    unique_fd(unique_fd&& other) noexcept : fd_{std::exchange(other.fd_, -1)} {}
-
-    auto operator=(unique_fd&& other) noexcept -> unique_fd& {
-        if (this != &other) {
-            reset();
-            fd_ = std::exchange(other.fd_, -1);
-        }
-        return *this;
-    }
-
-    ~unique_fd() { reset(); }
-
-    [[nodiscard]] auto get() const noexcept -> int { return fd_; }
-
-    [[nodiscard]] auto release() noexcept -> int { return std::exchange(fd_, -1); }
-
-    void reset(int fd = -1) noexcept {
-        if (fd_ >= 0) {
-            ::close(fd_);
-        }
-        fd_ = fd;
-    }
-
-private:
-    int fd_;
-};
+using glove::detail::unique_fd;
 
 auto duplicate_fd(int fd) -> std::expected<int, std::string> {
     const int copy = ::fcntl(fd, F_DUPFD_CLOEXEC, 0);

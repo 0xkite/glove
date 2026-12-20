@@ -5,6 +5,8 @@
 
 #include "glove/control/guest_channel_transport.hpp"
 
+#include "glove/detail/unique_fd.hpp"
+
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -34,36 +36,7 @@
 namespace glove::control {
 namespace {
 
-class unique_fd {
-public:
-    explicit unique_fd(int value = -1) noexcept : value_{value} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-
-    unique_fd(unique_fd&& other) noexcept : value_{std::exchange(other.value_, -1)} {}
-
-    auto operator=(unique_fd&& other) noexcept -> unique_fd& {
-        if (this != &other) {
-            reset(std::exchange(other.value_, -1));
-        }
-        return *this;
-    }
-
-    ~unique_fd() { reset(); }
-
-    [[nodiscard]] auto get() const noexcept -> int { return value_; }
-
-private:
-    void reset(int value = -1) noexcept {
-        if (value_ >= 0) {
-            static_cast<void>(::close(value_));
-        }
-        value_ = value;
-    }
-
-    int value_ = -1;
-};
+using glove::detail::unique_fd;
 
 using error_code = guest_channel_transport_error_code;
 

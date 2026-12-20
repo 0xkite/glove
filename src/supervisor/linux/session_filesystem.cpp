@@ -1,3 +1,5 @@
+#include "glove/detail/identifier_grammar.hpp"
+#include "glove/detail/unique_fd.hpp"
 #include "glove/supervisor/linux_session_filesystem.hpp"
 #include "glove/supervisor/native_skill_runtime_adapter.hpp"
 
@@ -52,10 +54,7 @@ auto valid_identifier(std::string_view value) -> bool {
 }
 
 auto valid_digest(std::string_view value) -> bool {
-    return value.size() == 64U && std::ranges::all_of(value, [](char character) {
-               return (character >= '0' && character <= '9') ||
-                      (character >= 'a' && character <= 'f');
-           });
+    return glove::detail::valid_hex_sha256(value);
 }
 
 auto checked_add(std::uint64_t& total, std::uint64_t value) -> bool {
@@ -96,38 +95,7 @@ struct materialization_identity {
     auto operator<=>(const materialization_identity&) const = default;
 };
 
-class unique_fd {
-public:
-    explicit unique_fd(int descriptor = -1) noexcept : descriptor_{descriptor} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-
-    unique_fd(unique_fd&& other) noexcept : descriptor_{std::exchange(other.descriptor_, -1)} {}
-
-    auto operator=(unique_fd&& other) noexcept -> unique_fd& {
-        if (this != &other) {
-            if (descriptor_ >= 0) {
-                ::close(descriptor_);
-            }
-            descriptor_ = std::exchange(other.descriptor_, -1);
-        }
-        return *this;
-    }
-
-    ~unique_fd() {
-        if (descriptor_ >= 0) {
-            ::close(descriptor_);
-        }
-    }
-
-    [[nodiscard]] auto get() const noexcept -> int { return descriptor_; }
-
-    [[nodiscard]] auto release() noexcept -> int { return std::exchange(descriptor_, -1); }
-
-private:
-    int descriptor_ = -1;
-};
+using glove::detail::unique_fd;
 
 class unique_directory {
 public:

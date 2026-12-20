@@ -1,3 +1,6 @@
+#include "glove/detail/identifier_grammar.hpp"
+#include "glove/detail/unique_fd.hpp"
+
 #include "../include/glove/container/digest.hpp"
 #include "../include/glove/control/remote_protocol.hpp"
 #include "control/remote_validation_executor.hpp"
@@ -43,28 +46,7 @@ struct loaded_executor_config {
     glove::control::remote_validation_executor_config validation;
 };
 
-class unique_fd {
-public:
-    explicit unique_fd(int descriptor = -1) noexcept : descriptor_{descriptor} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-
-    unique_fd(unique_fd&& other) noexcept : descriptor_{std::exchange(other.descriptor_, -1)} {}
-
-    auto operator=(unique_fd&&) -> unique_fd& = delete;
-
-    ~unique_fd() {
-        if (descriptor_ >= 0) {
-            (void)::close(descriptor_);
-        }
-    }
-
-    [[nodiscard]] auto get() const noexcept -> int { return descriptor_; }
-
-private:
-    int descriptor_ = -1;
-};
+using glove::detail::unique_fd;
 
 [[nodiscard]] auto system_error(std::string_view operation, int error_number = errno)
     -> std::string {
@@ -73,10 +55,7 @@ private:
 }
 
 [[nodiscard]] auto valid_digest(std::string_view value) -> bool {
-    return value.size() == 71U && value.substr(0, 7U) == "sha256:" &&
-           std::all_of(value.begin() + 7, value.end(), [](char byte) {
-               return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f');
-           });
+    return glove::detail::valid_prefixed_sha256(value);
 }
 
 [[nodiscard]] auto take_line(std::string_view& contents, std::string_view key)

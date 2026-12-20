@@ -1,6 +1,8 @@
 #include "glove/supervisor/path_exposure.hpp"
 
 #include "glove/container/digest.hpp"
+#include "glove/detail/identifier_grammar.hpp"
+#include "glove/detail/unique_fd.hpp"
 #include "glove/supervisor/path_exposure_journal.hpp"
 
 #include <fcntl.h>
@@ -41,37 +43,7 @@ constexpr std::size_t max_runtimes = 64U;
 constexpr std::size_t max_identifier_bytes = 128U;
 constexpr std::size_t max_label_bytes = 256U;
 
-class unique_fd {
-public:
-    explicit unique_fd(int descriptor = -1) noexcept : descriptor_{descriptor} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-
-    unique_fd(unique_fd&& other) noexcept : descriptor_{std::exchange(other.descriptor_, -1)} {}
-
-    auto operator=(unique_fd&& other) noexcept -> unique_fd& {
-        if (this != &other) {
-            reset();
-            descriptor_ = std::exchange(other.descriptor_, -1);
-        }
-        return *this;
-    }
-
-    ~unique_fd() { reset(); }
-
-    [[nodiscard]] auto get() const noexcept -> int { return descriptor_; }
-
-private:
-    void reset() noexcept {
-        if (descriptor_ >= 0) {
-            (void)::close(descriptor_);
-            descriptor_ = -1;
-        }
-    }
-
-    int descriptor_ = -1;
-};
+using glove::detail::unique_fd;
 
 struct source_identity {
     std::uint64_t device = 0;
@@ -156,9 +128,7 @@ auto valid_path_component(std::string_view value) -> bool {
 }
 
 auto valid_digest(std::string_view value) -> bool {
-    return value.size() == 64U && std::ranges::all_of(value, [](unsigned char byte) {
-               return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f');
-           });
+    return glove::detail::valid_hex_sha256(value);
 }
 
 auto valid_label(std::string_view value) -> bool {

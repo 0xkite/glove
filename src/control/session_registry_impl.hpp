@@ -3,6 +3,7 @@
 #include "glove/control/guest_channel.hpp"
 #include "glove/control/session_registry.hpp"
 #include "glove/detail/transparent_string_map.hpp"
+#include "glove/detail/unique_fd.hpp"
 
 #include "channel_identifier_grammar.hpp"
 #include "session_registry_wire.hpp"
@@ -46,36 +47,7 @@ constexpr std::size_t max_identifier_bytes = 128U;
 constexpr std::uint64_t max_start_authorization_ttl_ms = 120'000U;
 constexpr glz::opts partial_read_options{.error_on_unknown_keys = false};
 
-class unique_fd {
-public:
-    explicit unique_fd(int descriptor = -1) noexcept : descriptor_{descriptor} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-
-    unique_fd(unique_fd&& other) noexcept : descriptor_{std::exchange(other.descriptor_, -1)} {}
-
-    auto operator=(unique_fd&& other) noexcept -> unique_fd& {
-        if (this != &other) {
-            if (descriptor_ >= 0) {
-                (void)::close(descriptor_);
-            }
-            descriptor_ = std::exchange(other.descriptor_, -1);
-        }
-        return *this;
-    }
-
-    ~unique_fd() {
-        if (descriptor_ >= 0) {
-            (void)::close(descriptor_);
-        }
-    }
-
-    [[nodiscard]] auto get() const noexcept -> int { return descriptor_; }
-
-private:
-    int descriptor_ = -1;
-};
+using glove::detail::unique_fd;
 
 struct opened_registry {
     unique_fd parent;

@@ -1,6 +1,7 @@
 #include "glove/container/refinement_protocol.hpp"
 
 #include "glove/container/receipt_chain.hpp"
+#include "glove/detail/identifier_grammar.hpp"
 
 #include "receipt_json.hpp"
 #include "sha256.hpp"
@@ -27,7 +28,6 @@ namespace glove::container {
 namespace {
 
 constexpr glz::opts strict_read_options{.error_on_unknown_keys = true};
-constexpr std::size_t digest_hex_bytes = 64U;
 constexpr std::size_t max_identifier_bytes = 512U;
 constexpr std::size_t max_module_items = 256U;
 
@@ -75,9 +75,7 @@ private:
 };
 
 auto valid_digest(std::string_view value) noexcept -> bool {
-    return value.size() == digest_hex_bytes && std::ranges::all_of(value, [](unsigned char byte) {
-               return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f');
-           });
+    return glove::detail::valid_hex_sha256(value);
 }
 
 auto valid_token(std::string_view value, std::size_t max_bytes = max_identifier_bytes) noexcept

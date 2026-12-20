@@ -1,4 +1,5 @@
 #include "glove/container/digest.hpp"
+#include "glove/detail/identifier_grammar.hpp"
 
 #include "receipt_audit_wire.hpp"
 #include "receipt_handlers.hpp"
@@ -71,9 +72,7 @@ auto mutation_payload_digest(std::string_view method, std::string_view payload)
 }
 
 auto valid_digest(std::string_view value) noexcept -> bool {
-    return value.size() == 64U && std::ranges::all_of(value, [](unsigned char byte) {
-               return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f');
-           });
+    return glove::detail::valid_hex_sha256(value);
 }
 
 } // namespace

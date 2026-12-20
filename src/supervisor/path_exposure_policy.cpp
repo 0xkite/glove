@@ -1,3 +1,4 @@
+#include "glove/detail/unique_fd.hpp"
 #include "glove/supervisor/path_exposure.hpp"
 
 #include <fcntl.h>
@@ -48,26 +49,7 @@ namespace {
 constexpr glz::opts strict_read_options{.error_on_unknown_keys = true};
 constexpr std::uint64_t max_policy_bytes = std::uint64_t{1024} * 1024U;
 
-class unique_fd {
-public:
-    explicit unique_fd(int descriptor = -1) noexcept : descriptor_{descriptor} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-    unique_fd(unique_fd&&) = delete;
-    auto operator=(unique_fd&&) -> unique_fd& = delete;
-
-    ~unique_fd() {
-        if (descriptor_ >= 0) {
-            (void)::close(descriptor_);
-        }
-    }
-
-    [[nodiscard]] auto get() const noexcept -> int { return descriptor_; }
-
-private:
-    int descriptor_ = -1;
-};
+using glove::detail::unique_fd;
 
 auto error_message(std::string_view operation, int error_number = errno) -> std::string {
     return std::string{operation} + ": " +

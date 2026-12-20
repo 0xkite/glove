@@ -2,6 +2,7 @@
 
 #include "glove/container/digest.hpp"
 #include "glove/detail/symlink_acl.hpp"
+#include "glove/detail/unique_fd.hpp"
 #include "glove/supervisor/native_skill_runtime_adapter.hpp"
 
 #include "runtime_policy_wire.hpp"
@@ -1554,37 +1555,7 @@ auto validate_session_policy_file(const std::filesystem::path& path) -> result<v
 
 namespace {
 
-class scoped_fd {
-public:
-    explicit scoped_fd(int fd = -1) noexcept : fd_{fd} {}
-
-    scoped_fd(const scoped_fd&) = delete;
-    auto operator=(const scoped_fd&) -> scoped_fd& = delete;
-
-    scoped_fd(scoped_fd&& other) noexcept : fd_{other.fd_} { other.fd_ = -1; }
-
-    auto operator=(scoped_fd&& other) noexcept -> scoped_fd& {
-        if (this != &other) {
-            if (fd_ >= 0) {
-                (void)::close(fd_);
-            }
-            fd_ = other.fd_;
-            other.fd_ = -1;
-        }
-        return *this;
-    }
-
-    ~scoped_fd() {
-        if (fd_ >= 0) {
-            (void)::close(fd_);
-        }
-    }
-
-    [[nodiscard]] auto get() const noexcept -> int { return fd_; }
-
-private:
-    int fd_ = -1;
-};
+using scoped_fd = glove::detail::unique_fd;
 
 // Opens and verifies the XDG policy store hierarchy (`<xdg_config_home>/glove/policies`)
 // descriptor-first from `/` using `O_DIRECTORY | O_NOFOLLOW` and `openat`/`mkdirat`.

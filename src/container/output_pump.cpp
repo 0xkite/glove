@@ -1,5 +1,7 @@
 #include "output_pump.hpp"
 
+#include "glove/detail/unique_fd.hpp"
+
 #include <fcntl.h>
 #include <poll.h>
 #include <unistd.h>
@@ -19,39 +21,7 @@ namespace {
 
 constexpr std::size_t read_chunk_bytes = 4096;
 
-class unique_fd {
-public:
-    explicit unique_fd(int fd = -1) noexcept : fd_{fd} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-
-    unique_fd(unique_fd&& other) noexcept : fd_{std::exchange(other.fd_, -1)} {}
-
-    auto operator=(unique_fd&& other) noexcept -> unique_fd& {
-        if (this != &other) {
-            reset();
-            fd_ = std::exchange(other.fd_, -1);
-        }
-        return *this;
-    }
-
-    ~unique_fd() { reset(); }
-
-    [[nodiscard]] auto get() const noexcept -> int { return fd_; }
-
-    [[nodiscard]] auto release() noexcept -> int { return std::exchange(fd_, -1); }
-
-    void reset() noexcept {
-        if (fd_ >= 0) {
-            static_cast<void>(::close(fd_));
-            fd_ = -1;
-        }
-    }
-
-private:
-    int fd_;
-};
+using glove::detail::unique_fd;
 
 auto add_fd_flags(int fd, int command, int flags) -> bool {
     const int current = ::fcntl(fd, command);

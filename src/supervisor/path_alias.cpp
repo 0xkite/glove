@@ -1,5 +1,7 @@
 #include "glove/supervisor/path_alias.hpp"
 
+#include "glove/detail/unique_fd.hpp"
+
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -20,39 +22,7 @@ namespace glove::supervisor {
 
 namespace {
 
-class unique_fd {
-public:
-    explicit unique_fd(int fd = -1) noexcept : fd_{fd} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-
-    unique_fd(unique_fd&& other) noexcept : fd_{std::exchange(other.fd_, -1)} {}
-
-    auto operator=(unique_fd&& other) noexcept -> unique_fd& {
-        if (this != &other) {
-            reset();
-            fd_ = std::exchange(other.fd_, -1);
-        }
-        return *this;
-    }
-
-    ~unique_fd() { reset(); }
-
-    [[nodiscard]] auto get() const noexcept -> int { return fd_; }
-
-    [[nodiscard]] auto release() noexcept -> int { return std::exchange(fd_, -1); }
-
-    void reset(int fd = -1) noexcept {
-        if (fd_ >= 0) {
-            ::close(fd_);
-        }
-        fd_ = fd;
-    }
-
-private:
-    int fd_;
-};
+using glove::detail::unique_fd;
 
 auto valid_alias(std::string_view alias) -> bool {
     return !alias.empty() && alias.size() <= 128 &&

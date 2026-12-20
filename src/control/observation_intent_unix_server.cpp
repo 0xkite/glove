@@ -7,6 +7,7 @@
 #include "glove/control/observation_intent_unix_server.hpp"
 
 #include "glove/control/guest_channel_transport.hpp"
+#include "glove/detail/unique_fd.hpp"
 
 #include "channel_identifier_grammar.hpp"
 
@@ -80,38 +81,7 @@ constexpr glz::opts strict_complete_read_options{
     .error_on_missing_keys = true,
 };
 
-class unique_fd {
-public:
-    explicit unique_fd(int descriptor = -1) noexcept : descriptor_{descriptor} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-
-    unique_fd(unique_fd&& other) noexcept : descriptor_{std::exchange(other.descriptor_, -1)} {}
-
-    auto operator=(unique_fd&& other) noexcept -> unique_fd& {
-        if (this != &other) {
-            reset(std::exchange(other.descriptor_, -1));
-        }
-        return *this;
-    }
-
-    ~unique_fd() { reset(); }
-
-    [[nodiscard]] auto get() const noexcept -> int { return descriptor_; }
-
-    [[nodiscard]] auto release() noexcept -> int { return std::exchange(descriptor_, -1); }
-
-    void reset(int descriptor = -1) noexcept {
-        if (descriptor_ >= 0) {
-            static_cast<void>(::close(descriptor_));
-        }
-        descriptor_ = descriptor;
-    }
-
-private:
-    int descriptor_ = -1;
-};
+using glove::detail::unique_fd;
 
 void wipe(std::string& value) noexcept {
     volatile char* bytes = value.empty() ? nullptr : value.data();

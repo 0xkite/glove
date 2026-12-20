@@ -1,5 +1,7 @@
 #include "glove/container/image_identity.hpp"
 
+#include "glove/detail/identifier_grammar.hpp"
+
 #include <algorithm>
 #include <cstdint>
 
@@ -7,10 +9,7 @@ namespace glove::container {
 namespace {
 
 [[nodiscard]] auto valid_digest(std::string_view value) noexcept -> bool {
-    return value.size() == 71U && value.starts_with("sha256:") &&
-           std::ranges::all_of(value.substr(7), [](char byte) {
-               return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f');
-           });
+    return glove::detail::valid_prefixed_sha256(value);
 }
 
 [[nodiscard]] auto ascii_alphanumeric(char byte) noexcept -> bool {

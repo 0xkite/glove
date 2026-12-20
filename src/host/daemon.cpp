@@ -1,5 +1,6 @@
 #include "glove/host/daemon.hpp"
 
+#include "glove/detail/unique_fd.hpp"
 #include "glove/host/control_client.hpp"
 
 #include <fcntl.h>
@@ -44,37 +45,7 @@ constexpr auto manager_timeout = std::chrono::seconds{15};
 constexpr auto health_timeout = std::chrono::seconds{5};
 constexpr auto poll_interval = std::chrono::milliseconds{25};
 
-class unique_fd {
-public:
-    explicit unique_fd(int descriptor = -1) noexcept : descriptor_{descriptor} {}
-
-    unique_fd(const unique_fd&) = delete;
-    auto operator=(const unique_fd&) -> unique_fd& = delete;
-
-    unique_fd(unique_fd&& other) noexcept : descriptor_{std::exchange(other.descriptor_, -1)} {}
-
-    auto operator=(unique_fd&& other) noexcept -> unique_fd& {
-        if (this != &other) {
-            reset();
-            descriptor_ = std::exchange(other.descriptor_, -1);
-        }
-        return *this;
-    }
-
-    ~unique_fd() { reset(); }
-
-    [[nodiscard]] auto get() const noexcept -> int { return descriptor_; }
-
-private:
-    void reset() noexcept {
-        if (descriptor_ >= 0) {
-            (void)::close(descriptor_);
-            descriptor_ = -1;
-        }
-    }
-
-    int descriptor_ = -1;
-};
+using glove::detail::unique_fd;
 
 auto system_error(std::string_view operation, int error_number = errno) -> std::string {
     return std::string{operation} + ": " +
