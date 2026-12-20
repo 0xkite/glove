@@ -7,6 +7,8 @@
 
 #include <glaze/json.hpp>
 
+#include <array>
+#include <charconv>
 #include <cstdint>
 #include <expected>
 #include <string>
@@ -19,50 +21,102 @@ namespace glove::mcp::codec {
 namespace {
 
 // MCP servers freely add fields beyond the spec (e.g. yams emits a top-level
-// `_meta`). Read with `error_on_unknown_keys=false` so forward-compatible
-// extensions don't break parsing.
-constexpr glz::opts lenient_read_opts{.error_on_unknown_keys = false};
+// `_meta`). Read with `error_on_unknown_keys=false` for forward-compatible
+// extensions and `null_terminated=false` so untrusted `std::string_view` spans
+// are parsed in-place with strict end-of-buffer checks and zero copy.
+constexpr glz::opts lenient_read_opts{
+    .null_terminated = false,
+    .error_on_unknown_keys = false,
+};
 
 template<class T> auto read_lenient(std::string_view buffer) -> std::expected<T, std::string> {
-    // The public codec boundary accepts any byte span. Glaze enables its padded
-    // fast path only for a mutable, resizable buffer; parsing an arbitrary
-    // string_view directly would leave that boundary to the caller.
-    std::string parse_buffer{buffer};
     T value{};
-    auto ec = glz::read<lenient_read_opts>(value, parse_buffer);
+    auto ec = glz::read<lenient_read_opts>(value, buffer);
     if (ec) {
-        return std::unexpected(glz::format_error(ec, parse_buffer));
+        return std::unexpected(glz::format_error(ec, buffer));
     }
     return value;
 }
 
-struct safe_write_opts_t : glz::opts {
-    bool escape_control_characters = true;
-};
+constexpr std::string_view hex_digits = "0123456789abcdef";
 
-constexpr safe_write_opts_t safe_write_opts{};
-
-auto write_json_string(auto&& value) -> std::expected<std::string, std::string> {
-    auto got = glz::write<safe_write_opts>(std::forward<decltype(value)>(value));
-    if (!got) {
-        return std::unexpected(
-            std::string{"glaze write_json: "} + glz::format_error(got.error(), std::string{})
-        );
+void append_json_string(std::string& out, std::string_view value) {
+    out.push_back('"');
+    std::size_t run_start = 0;
+    for (std::size_t i = 0; i < value.size(); ++i) {
+        const auto byte = static_cast<unsigned char>(value[i]);
+        if (byte >= 0x20U && byte != '"' && byte != '\\') {
+            continue;
+        }
+        if (i > run_start) {
+            out.append(value.data() + run_start, i - run_start);
+        }
+        switch (byte) {
+        case '"':
+            out.append("\\\"");
+            break;
+        case '\\':
+            out.append("\\\\");
+            break;
+        case '\b':
+            out.append("\\b");
+            break;
+        case '\f':
+            out.append("\\f");
+            break;
+        case '\n':
+            out.append("\\n");
+            break;
+        case '\r':
+            out.append("\\r");
+            break;
+        case '\t':
+            out.append("\\t");
+            break;
+        default: {
+            std::array<char, 6> escape{
+                '\\', 'u', '0', '0', hex_digits[byte >> 4U], hex_digits[byte & 0x0FU]
+            };
+            out.append(escape.data(), escape.size());
+            break;
+        }
+        }
+        run_start = i + 1U;
     }
-    return std::move(*got);
+    if (run_start < value.size()) {
+        out.append(value.data() + run_start, value.size() - run_start);
+    }
+    out.push_back('"');
+}
+
+void append_int64(std::string& out, std::int64_t value) {
+    std::array<char, 32> buf{};
+    const auto [ptr, ec] = std::to_chars(buf.data(), buf.data() + buf.size(), value);
+    if (ec == std::errc{}) {
+        out.append(buf.data(), static_cast<std::size_t>(ptr - buf.data()));
+    }
+}
+
+void append_id(std::string& out, std::int64_t id) {
+    out.append(R"("id":)");
+    append_int64(out, id);
 }
 
 } // namespace
 
 auto encode_request(std::int64_t id, std::string_view method, std::string_view params_json)
     -> std::expected<std::string, std::string> {
-    jsonrpc_request_envelope env{
-        .jsonrpc = "2.0",
-        .id = id,
-        .method = std::string{method},
-        .params = glz::raw_json{params_json.empty() ? std::string{"{}"} : std::string{params_json}},
-    };
-    return write_json_string(env);
+    const std::string_view params = params_json.empty() ? std::string_view{"{}"} : params_json;
+    std::string out;
+    out.reserve(56U + method.size() + params.size());
+    out.append(R"({"jsonrpc":"2.0",)");
+    append_id(out, id);
+    out.append(R"(,"method":)");
+    append_json_string(out, method);
+    out.append(R"(,"params":)");
+    out.append(params);
+    out.push_back('}');
+    return out;
 }
 
 auto decode_response(std::string_view frame)
@@ -85,19 +139,18 @@ auto decode_response(std::string_view frame)
 auto build_initialize_request(
     std::int64_t id, std::string_view client_name, std::string_view client_version
 ) -> std::expected<std::string, std::string> {
-    mcp_initialize_params params{
-        .protocolVersion = std::string{client_protocol_version},
-        .capabilities = glz::raw_json{"{}"},
-        .clientInfo = mcp_client_info{
-            .name = std::string{client_name},
-            .version = std::string{client_version},
-        },
-    };
-    auto params_json = write_json_string(params);
-    if (!params_json) {
-        return std::unexpected(params_json.error());
-    }
-    return encode_request(id, "initialize", *params_json);
+    std::string out;
+    out.reserve(144U + client_protocol_version.size() + client_name.size() + client_version.size());
+    out.append(R"({"jsonrpc":"2.0",)");
+    append_id(out, id);
+    out.append(R"(,"method":"initialize","params":{"protocolVersion":)");
+    append_json_string(out, client_protocol_version);
+    out.append(R"(,"capabilities":{},"clientInfo":{"name":)");
+    append_json_string(out, client_name);
+    out.append(R"(,"version":)");
+    append_json_string(out, client_version);
+    out.append("}}}");
+    return out;
 }
 
 auto parse_initialize_result(const jsonrpc_response_envelope& env)
@@ -139,7 +192,12 @@ auto build_initialized_notification() -> std::expected<std::string, std::string>
 }
 
 auto build_tools_list_request(std::int64_t id) -> std::expected<std::string, std::string> {
-    return encode_request(id, "tools/list", "{}");
+    std::string out;
+    out.reserve(64U);
+    out.append(R"({"jsonrpc":"2.0",)");
+    append_id(out, id);
+    out.append(R"(,"method":"tools/list","params":{}})");
+    return out;
 }
 
 auto parse_tools_list_result(const jsonrpc_response_envelope& env)
@@ -180,16 +238,18 @@ auto parse_tools_list_result(const jsonrpc_response_envelope& env)
 
 auto build_tools_call_request(std::int64_t id, const tool_call_request& req)
     -> std::expected<std::string, std::string> {
-    mcp_tools_call_params params{
-        .name = req.name,
-        .arguments =
-            glz::raw_json{req.arguments_json.empty() ? std::string{"{}"} : req.arguments_json},
-    };
-    auto params_json = write_json_string(params);
-    if (!params_json) {
-        return std::unexpected(params_json.error());
-    }
-    return encode_request(id, "tools/call", *params_json);
+    const std::string_view args =
+        req.arguments_json.empty() ? std::string_view{"{}"} : std::string_view{req.arguments_json};
+    std::string out;
+    out.reserve(80U + req.name.size() + args.size());
+    out.append(R"({"jsonrpc":"2.0",)");
+    append_id(out, id);
+    out.append(R"(,"method":"tools/call","params":{"name":)");
+    append_json_string(out, req.name);
+    out.append(R"(,"arguments":)");
+    out.append(args);
+    out.append("}}");
+    return out;
 }
 
 auto parse_tools_call_result(const jsonrpc_response_envelope& env)
@@ -210,7 +270,12 @@ auto parse_tools_call_result(const jsonrpc_response_envelope& env)
         return std::unexpected(value.error());
     }
 
+    std::size_t total_bytes = 0;
+    for (const auto& block : value->content) {
+        total_bytes += block.text.size() + 1U;
+    }
     std::string flattened;
+    flattened.reserve(total_bytes);
     for (const auto& block : value->content) {
         if (!flattened.empty()) {
             flattened.push_back('\n');
@@ -228,7 +293,12 @@ auto parse_tools_call_result(const jsonrpc_response_envelope& env)
 }
 
 auto build_resources_list_request(std::int64_t id) -> std::expected<std::string, std::string> {
-    return encode_request(id, "resources/list", "{}");
+    std::string out;
+    out.reserve(72U);
+    out.append(R"({"jsonrpc":"2.0",)");
+    append_id(out, id);
+    out.append(R"(,"method":"resources/list","params":{}})");
+    return out;
 }
 
 auto parse_resources_list_result(const jsonrpc_response_envelope& env)
@@ -259,7 +329,12 @@ auto parse_resources_list_result(const jsonrpc_response_envelope& env)
 }
 
 auto build_prompts_list_request(std::int64_t id) -> std::expected<std::string, std::string> {
-    return encode_request(id, "prompts/list", "{}");
+    std::string out;
+    out.reserve(72U);
+    out.append(R"({"jsonrpc":"2.0",)");
+    append_id(out, id);
+    out.append(R"(,"method":"prompts/list","params":{}})");
+    return out;
 }
 
 auto parse_prompts_list_result(const jsonrpc_response_envelope& env)
@@ -303,27 +378,16 @@ auto decode_request(std::string_view frame)
     return req;
 }
 
-namespace {
-
-// Per-call envelope writers — small, no struct round-trip. Direct construction
-// avoids paying glaze's reflection cost for the response hot path.
-void append_id(std::string& out, std::int64_t id) {
-    out.append("\"id\":");
-    out.append(std::to_string(id));
-}
-
-} // namespace
-
 auto encode_response_with_result(std::int64_t id, std::string_view result_json)
     -> std::expected<std::string, std::string> {
     if (result_json.find('\n') != std::string_view::npos) {
         return std::unexpected(std::string{"result_json must not contain newline"});
     }
     std::string out;
-    out.reserve(result_json.size() + 48);
+    out.reserve(result_json.size() + 48U);
     out.append(R"({"jsonrpc":"2.0",)");
     append_id(out, id);
-    out.append(",\"result\":");
+    out.append(R"(,"result":)");
     out.append(result_json);
     out.push_back('}');
     return out;
@@ -331,18 +395,14 @@ auto encode_response_with_result(std::int64_t id, std::string_view result_json)
 
 auto encode_response_with_error(std::int64_t id, std::int64_t code, std::string_view message)
     -> std::expected<std::string, std::string> {
-    auto encoded_message = write_json_string(message);
-    if (!encoded_message) {
-        return std::unexpected(encoded_message.error());
-    }
     std::string out;
-    out.reserve(encoded_message->size() + 64);
+    out.reserve(message.size() + 64U);
     out.append(R"({"jsonrpc":"2.0",)");
     append_id(out, id);
     out.append(R"(,"error":{"code":)");
-    out.append(std::to_string(code));
+    append_int64(out, code);
     out.append(R"(,"message":)");
-    out.append(*encoded_message);
+    append_json_string(out, message);
     out.append("}}");
     return out;
 }
